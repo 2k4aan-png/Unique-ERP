@@ -1,0 +1,6 @@
+{
+  "name": "Unique Aluminium & Interiors ERP",
+  "description": "Complete business management ERP for Unique Aluminium & Interiors — uPVC windows, aluminium fabrication, hardware sales, inventory, payroll, and financials backed by Google Sheets.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

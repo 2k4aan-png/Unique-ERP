@@ -1,0 +1,1394 @@
+# COMPLETE ERP SYSTEM – UNIQUE ALUMINIUM & INTERIORS
+
+Act as a senior full-stack software architect, ERP developer, database architect and UI/UX designer.
+
+Build a complete, functional, professional ERP application for **UNIQUE ALUMINIUM & INTERIORS**, a uPVC windows, doors, aluminium fabrication, glass partitions, interior solutions and hardware sales business located in Vidyaranyapura, Bengaluru, Karnataka, India.
+
+This is a real business management application that will be used by the business owner and an operator.
+
+The application must manage the entire business operation, including:
+
+1. Customer enquiries and client management.
+2. Window and aluminium project management.
+3. Existing HTML-based window quotation and billing.
+4. Separate hardware/material sales billing.
+5. Inventory and rate management.
+6. Material usage and manual wastage tracking.
+7. Employee management.
+8. Employee attendance and payroll.
+9. Business income and expense tracking.
+10. Supplier management and purchases.
+11. Business dashboards and financial reports.
+
+**Google Sheets will be the primary database, connected through a Google Service Account.**
+
+Do not create a static frontend prototype. All forms, calculations, document generation, database operations, reports and workflows must work.
+
+---
+
+# 1. CORE TECHNOLOGY STACK
+
+Use the following technology stack.
+
+### Frontend
+- Next.js with App Router
+- React
+- TypeScript
+- Tailwind CSS
+- shadcn/ui
+- Lucide React icons
+
+### Backend
+- Next.js server-side API Route Handlers
+- Node.js
+- TypeScript
+- Zod validation
+- React Hook Form
+
+### Database
+- Google Sheets API
+- Google Service Account authentication
+- Official `googleapis` npm package
+- `google-auth-library`
+
+### Authentication
+- Auth.js
+- Secure password hashing using bcrypt
+- Role-based access permissions
+- Secure server-side sessions
+
+### Document generation
+- Retain the existing HTML-based window billing generator.
+- Use the existing HTML PDF generation functionality for window documents.
+- Use `@react-pdf/renderer` or an equivalent maintained library for hardware invoices and receipts.
+
+### Tables and charts
+- TanStack Table
+- Recharts
+
+### Hosting
+- Google Cloud Run
+- GitHub for source-code management
+- Google Cloud Secret Manager for production secrets
+
+Build a modular application so the database can eventually be migrated from Google Sheets to PostgreSQL without rebuilding the entire frontend.
+
+Do not replace Google Sheets with Firebase, Supabase, MongoDB or PostgreSQL as the primary database.
+
+---
+
+# 2. GOOGLE SHEETS DATABASE INTEGRATION
+
+Google Sheets must be the main source of business data.
+
+Create a database setup section under Settings.
+
+### Required environment variables
+
+Use these exact variable names:
+
+```env
+GOOGLE_PROJECT_ID=your-project-id
+GOOGLE_CLIENT_EMAIL=your-service-account-email
+GOOGLE_PRIVATE_KEY="your-private-key"
+GOOGLE_SHEET_ID=your-spreadsheet-id
+```
+
+Requirements:
+
+- Use these values exclusively on the backend.
+- Normalise escaped newlines in the private key using `.replace(/\\n/g, '\n')`.
+- Use the Google Sheets API.
+- Authenticate using the service account.
+- Use the spreadsheets OAuth scope.
+- The spreadsheet will be manually shared with the service account email address with Editor permission.
+- Never expose credentials in frontend code.
+- Never use `NEXT_PUBLIC_` for credentials.
+- Keep `.env.local` in `.gitignore`.
+- Provide an `.env.example` with empty placeholders.
+- Do not hardcode the spreadsheet ID or credentials.
+
+Provide:
+
+- Spreadsheet ID configuration.
+- Connection test.
+- Database status.
+- Automatic creation of missing sheet tabs.
+- Validation of required column headers.
+- Clear connection error messages.
+
+For production on Google Cloud Run, support attached service account authentication through Application Default Credentials where possible.
+
+### Required database sheets
+
+Create these tabs:
+
+1. Settings
+2. Customers
+3. Projects
+4. Enquiries
+5. Measurements
+6. Window_Documents
+7. Window_Document_Items
+8. Customer_Payments
+9. Hardware_Sales
+10. Hardware_Sale_Items
+11. Inventory_Master
+12. Window_Rate_Catalog
+13. Stock_Transactions
+14. Job_Material_Issues
+15. Job_Material_Usage
+16. Wastage
+17. Suppliers
+18. Purchases
+19. Supplier_Payments
+20. Employees
+21. Attendance
+22. Piecework_Records
+23. Payroll
+24. Income_Entries
+25. Expense_Entries
+26. Import_Review
+27. Sequence_Counters
+28. Audit_Log
+
+Each record must have a permanent unique ID, timestamps and appropriate relationships.
+
+Use IDs rather than spreadsheet row numbers to identify records.
+
+Implement server-side validation, safe updates, batched API requests, retry handling, concurrency controls and an audit trail.
+
+Do not rely on browser localStorage as the permanent database.
+
+Google Sheets should be treated as a lightweight database, with careful write serialization and recovery procedures.
+
+---
+
+# 3. APPLICATION NAVIGATION
+
+Create a modern ERP dashboard with separate navigation tabs.
+
+### Main navigation
+
+1. Dashboard
+2. Clients & Projects
+3. Window Billing
+4. Hardware Sales
+5. Inventory & Rates
+6. Material Usage & Wastage
+7. Employees
+8. Attendance & Payroll
+9. Income & Expenses
+10. Suppliers & Purchases
+11. Reports
+12. Settings
+
+The interface should be easy to understand and usable by non-technical users.
+
+Do not overcrowd pages.
+
+Each module should have its own forms, searchable tables, filtering, editing and record history.
+
+---
+
+# 4. DASHBOARD – BUSINESS OVERVIEW
+
+Build a dashboard that shows the actual performance of the business.
+
+The dashboard must separately calculate two primary sources of sales:
+
+**A. Windows and Project Sales**
+
+Calculated automatically from the Clients & Projects database and their final B bills.
+
+**B. Hardware Sales**
+
+Calculated automatically from recorded Hardware Sales invoices.
+
+### Sales summary
+
+Show:
+
+- Total window sales
+- Total hardware sales
+- Combined sales
+- Monthly sales
+- Yearly sales
+- Total quotation value
+- Approved quotation value
+- Final bills generated
+- Customer collections
+- Outstanding customer balances
+
+Show four different stages of window project value:
+
+1. Quoted amount.
+2. Approved amount.
+3. Final billed amount.
+4. Actual amount collected.
+
+Do not count an estimate or quotation as completed sales.
+
+### Financial summary
+
+Show:
+
+- Total customer collections
+- Material purchase costs
+- Employee wages
+- Business expenses
+- Supplier outstanding balances
+- Customer outstanding balances
+- Estimated gross profit
+- Estimated net operating profit
+
+Distinguish sales from actual cash collections. Do not add GST collected to revenue.
+
+### Operational dashboard
+
+Show:
+
+- New enquiries
+- Customers awaiting confirmation
+- Measurements pending
+- Quotations awaiting approval
+- Advances pending
+- Fabrication in progress
+- Installation pending
+- Final bills pending
+- Outstanding customer payments
+
+### Inventory dashboard
+
+Show:
+
+- Total inventory products
+- Low-stock items
+- Out-of-stock items
+- Current stock quantities
+- Inventory purchase values
+- Recently issued materials
+- Monthly wastage
+
+Provide daily, monthly and yearly filters.
+
+Clicking a dashboard figure should open the relevant filtered records.
+
+---
+
+# 5. CLIENTS & PROJECTS MANAGEMENT
+
+This is the central module of the application.
+
+A customer may have multiple enquiries, projects and site locations.
+
+Maintain one customer profile with multiple linked projects.
+
+### Customer information
+
+- Customer ID
+- Name
+- Mobile number
+- Alternate number
+- Address
+- Area/locality
+- Site address
+- GSTIN (optional)
+- Notes
+- Date added
+
+### Enquiry information
+
+When a customer comes to enquire, record:
+
+- Enquiry ID
+- Customer
+- Date of enquiry
+- Mobile number
+- Site address
+- Area
+- What the customer is enquiring about
+- Type of window or material
+- Approximate quantity
+- Description
+- Rough estimated amount
+- Follow-up date
+- Additional notes
+
+**Important:** The rough estimate is entered manually by the user. Do not automatically calculate it from the final window rates.
+
+Allow the user to write down the approximate price communicated to the customer.
+
+### Customer confirmation
+
+The workflow should allow:
+
+- Interested
+- Not interested
+- Price accepted
+- Site measurement required
+- Measurement scheduled
+- Measurement completed
+
+Once the customer accepts the rough pricing, allow a measurement appointment to be created.
+
+### Project stages
+
+Use these default statuses:
+
+1. New Enquiry
+2. Rough Estimate Given
+3. Customer Interested
+4. Customer Confirmed
+5. Measurement Pending
+6. Measurement Scheduled
+7. Measurements Completed
+8. First Quotation Sent
+9. Revision Requested
+10. Revised Quotation Sent
+11. Final Quotation Approved
+12. Advance Received
+13. Material Procurement
+14. Material Issued
+15. Fabrication in Progress
+16. Fabrication Completed
+17. Quality Checking
+18. Ready for Installation
+19. Installation Scheduled
+20. Installation Completed
+21. Final Bill Generated
+22. Partially Paid
+23. Fully Paid
+24. Completed
+25. Cancelled / Lost
+
+Allow the owner to add, edit, rename and deactivate workflow stages.
+
+Display the current stage clearly in each project.
+
+Show a chronological activity timeline for every project.
+
+---
+
+# 6. MEASUREMENT MANAGEMENT
+
+Build a dedicated measurement section within each customer project.
+
+Support:
+
+- Millimetres
+- Inches
+- Feet
+- Feet and inches
+
+Convert measurements into decimal feet for square-foot calculations.
+
+Conversions:
+
+- 1 foot = 12 inches
+- 1 foot = 304.8 mm
+- Square feet = width in feet × height in feet × quantity
+
+Preserve the original entered measurement and unit.
+
+Support the measurement rounding options already available in the existing HTML billing generator:
+
+- Exact measurement
+- Next 0.5 feet
+- Next 1 foot
+- Custom rounded measurement
+
+Allow width and height to have different rounding rules.
+
+Display the original measurement and billable measurement separately.
+
+Record:
+
+- Window/door identifier
+- Room or location
+- Width
+- Height
+- Unit
+- Quantity
+- Converted dimensions
+- Calculated square feet
+- Measurement date
+- Notes
+
+Allow multiple window measurements under one project.
+
+All measurement records must be linked to the customer and project.
+
+---
+
+# 7. WINDOW BILLING – EXISTING HTML INTEGRATION
+
+This is a critical requirement.
+
+I have attached the existing HTML file:
+
+`unique-aluminium-estimate-v8_4.html`
+
+**Keep the existing HTML billing system and its design. Do not redesign or replace it with a new billing application.**
+
+Integrate it into the ERP as the Window Billing module.
+
+The original HTML file is the reference for the document design and functionality.
+
+Preserve:
+
+- Existing quotation layout
+- Existing A4 PDF format
+- Enterprise multi-page proposal style
+- Classic bill layout
+- Technical window drawings
+- Window/door product presets
+- uPVC and aluminium options
+- Profile specifications
+- Glass specifications
+- Mesh specifications
+- Frame colours
+- Customer photographs
+- Measurement conversions
+- Individual measurement rounding
+- Square-foot calculations
+- Per-square-foot pricing
+- Per-piece pricing
+- Additional charges
+- Transport charges
+- Discounts
+- GST calculations
+- Company information
+- Terms and conditions
+- Bank details and payment information as editable settings
+- Existing print and PDF functionality
+
+Keep the original HTML visual appearance as close to 100% identical as possible.
+
+Do not remove existing functionality.
+
+### ERP integration
+
+The HTML currently saves workflow records in browser localStorage.
+
+Replace permanent localStorage persistence with authenticated backend API operations connected to Google Sheets.
+
+The HTML should be able to:
+
+- Load customers from the ERP.
+- Load customer projects.
+- Prefill customer and site details.
+- Load saved measurements.
+- Load applicable window and partition rates.
+- Save E quotations.
+- Save revisions.
+- Save FE quotations.
+- Save B final bills.
+- Return the generated document reference to the ERP.
+- Save document status and financial totals.
+- Retrieve previous quotations for editing.
+- Retain PDF generation and download functionality.
+
+Use a same-origin integration approach, such as a dedicated HTML route with a secure backend API bridge. Preserve its original layout and JavaScript functionality wherever possible.
+
+### E → FE → B workflow
+
+Maintain the following document sequence:
+
+**E – First Estimate**
+
+Example: `E-0001`
+
+Generated after customer measurements.
+
+**Revised Estimate**
+
+Examples:
+
+- E-0001-R1
+- E-0001-R2
+- E-0001-R3
+
+Maintain all revisions. Never erase an older quotation.
+
+**FE – Final Estimate**
+
+Example: `FE-0001`
+
+Created when the customer approves the final quotation.
+
+Link it to the original E and all relevant revisions.
+
+**B – Final Bill**
+
+Example: `B-0001`
+
+Created after the work is completed.
+
+Link it to the final FE and customer project.
+
+Use a common project reference number across the E/FE/B chain.
+
+### Window payment tracking
+
+Record:
+
+- Quotation amount
+- Approved amount
+- Final bill amount
+- Advance payments
+- Other partial payments
+- Remaining balance
+- Payment dates
+- Payment methods
+
+Balance due:
+
+Final Bill Amount − Total Payments Received.
+
+Allow multiple advance and partial payments.
+
+Generate payment receipts.
+
+Keep GST and tax calculations editable through settings.
+
+---
+
+# 8. SEPARATE HARDWARE AND MATERIAL SALES MODULE
+
+Build a completely separate billing interface for individual hardware and material sales.
+
+This module is mainly intended for walk-in customers.
+
+It must be quick and easy to operate.
+
+### Hardware billing screen
+
+Allow the user to:
+
+1. Search inventory items.
+2. Select one or multiple products.
+3. Enter quantity.
+4. Automatically load the selling price.
+5. Override the rate when authorised.
+6. Calculate item totals.
+7. Add discounts.
+8. Add GST.
+9. Select payment status.
+10. Generate the invoice.
+
+### Customer information
+
+For hardware sales:
+
+- Customer name is optional.
+- Phone number is optional.
+- Allow an unnamed Walk-in Customer.
+- Allow selection of an existing registered customer.
+- Allow creating a new customer during billing.
+
+### Billing document types
+
+Provide two options:
+
+1. Cash Bill
+2. GST Tax Invoice
+
+The user must choose the document type while billing.
+
+### Invoice numbering
+
+Use:
+
+- INV-0001
+- INV-0002
+- INV-0003
+
+Make the prefix and numbering configurable in Settings.
+
+### Hardware invoice layout
+
+Create a separate compact, professional invoice.
+
+Include:
+
+- Business name
+- Address
+- Mobile
+- GSTIN
+- Invoice number
+- Date
+- Customer details, when available
+- Item code
+- Item description
+- Quantity
+- Unit
+- Rate
+- Amount
+- Discount
+- GST breakdown
+- Grand total
+- Payment status
+- Payment method
+- Authorised signature
+
+Allow printing and downloading as PDF.
+
+### Payment options
+
+- Fully paid
+- Partially paid
+- Credit sale
+
+Allow multiple payments.
+
+Automatically calculate:
+
+Outstanding = Invoice Amount − Total Payments.
+
+### Inventory connection
+
+Hardware sales must use the shared inventory.
+
+When a hardware invoice is generated, immediately deduct the sold quantities from available stock.
+
+If an invoice is cancelled or a material return is approved, create the appropriate reversing stock transaction.
+
+Maintain a hardware sales history.
+
+Do not allow a hardware sale to silently modify the master inventory price.
+
+---
+
+# 9. INVENTORY AND RATE MANAGEMENT
+
+Use the attached workbook:
+
+`Simple_Inventory_And_Window_Rates.xlsx`
+
+as the initial reference for inventory and window pricing.
+
+It contains two main lists.
+
+### Inventory price list
+
+The workbook has these fields:
+
+- Name
+- Selling Price
+- Cost
+- Online Price
+
+Preserve these fields.
+
+The Online Price field is optional and must not be given an assumed purpose or formula.
+
+### Window and partition rate list
+
+The workbook has:
+
+- Window / Partition Name
+- Rate / Sq.Ft.
+- Remarks
+
+Preserve the remarks because they may contain extra charges or specifications.
+
+### Important import instruction
+
+Import the workbook into a staging section called `Import_Review`.
+
+All imported items must remain pending approval.
+
+The owner must be able to:
+
+- Review the original item name.
+- Review selling price.
+- Review cost.
+- Review online price.
+- Review window rate.
+- Review remarks.
+- Edit incorrect entries.
+- Add missing values.
+- Approve items.
+- Reject items.
+- Import approved items into active inventory/rate lists.
+
+Do not activate unapproved rates.
+
+Do not automatically fill missing prices.
+
+Do not silently merge similar names or resolve conflicting rates.
+
+Flag possible duplicate entries for manual review. In particular, the workbook contains repeated-looking window descriptions with different rates. Preserve the original values until the owner resolves them.
+
+### Active inventory master
+
+Allow unlimited additions and editing.
+
+Fields:
+
+- Item ID
+- Item code
+- Item name
+- Category
+- Description
+- Unit
+- Selling price
+- Cost price
+- Optional online price
+- GST rate
+- Opening stock
+- Available stock
+- Minimum stock
+- Preferred supplier
+- Active/inactive status
+
+Support:
+
+- Pieces
+- Running feet
+- Square feet
+- Metres
+- Millimetres
+- Kilograms
+- Boxes
+- Sets
+- Rolls
+- Lengths
+- Custom units
+
+Each item must have its own pricing unit.
+
+### Rate management
+
+Allow manual updates.
+
+Maintain rate history:
+
+- Old price
+- New price
+- Update date
+- Updated by
+
+Never modify historical sales or quotations when a master rate changes.
+
+---
+
+# 10. MATERIAL USAGE, FABRICATION AND WASTAGE
+
+The inventory must be shared between hardware sales and window fabrication.
+
+This is very important.
+
+For example:
+
+If the business has 100 aluminium sections:
+
+- Some may be sold directly through Hardware Sales.
+- Some may be issued for a window fabrication project.
+- Some may remain unused and be returned.
+- Some may be wasted during cutting.
+
+The ERP must track these movements separately.
+
+### Project material issue
+
+When fabrication begins:
+
+1. Open the relevant customer project.
+2. Select materials from inventory.
+3. Enter the quantity issued.
+4. Save the issue transaction.
+5. Reduce available stock immediately.
+6. Link the material issue to the project.
+
+### Actual material consumption
+
+After the work is completed, record:
+
+- Material issued
+- Actual quantity consumed
+- Material returned
+- Material wasted
+- Remaining quantity
+
+The stock ledger must reconcile these figures correctly.
+
+Do not deduct the same material twice.
+
+### Wastage
+
+Wastage is always manually recorded.
+
+Do not apply automatic wastage percentages.
+
+Record:
+
+- Project
+- Material
+- Quantity
+- Unit
+- Date
+- Wastage reason
+- Estimated cost
+- Notes
+
+Wastage reasons:
+
+- Cutting
+- Wrong measurement
+- Fabrication error
+- Damage
+- Transportation
+- Installation
+- Other
+
+Allow wastage reports by project, item and month.
+
+---
+
+# 11. EMPLOYEE MANAGEMENT
+
+Create a dedicated employee management module.
+
+Fields:
+
+- Employee ID
+- Name
+- Mobile
+- Address
+- Joining date
+- Work type
+- Payment type
+- Assigned rate
+- Active/inactive status
+- Notes
+
+### Employee payment types
+
+Support three types:
+
+**1. Fixed Salary**
+
+A fixed monthly salary.
+
+**2. Daily Wages**
+
+Daily rate multiplied by the payable attendance days.
+
+**3. Piecework**
+
+Calculate wages based on completed square feet.
+
+Piecework rate should be configurable for each employee.
+
+For example:
+
+Employee A: ₹15 per square foot.
+
+Completed work: 300 sq.ft.
+
+Calculated wages: ₹4,500.
+
+Keep the rate editable and maintain historical rates.
+
+---
+
+# 12. EMPLOYEE ATTENDANCE
+
+Create a separate attendance section.
+
+Allow daily attendance entry.
+
+Attendance statuses:
+
+- Present
+- Absent
+- Half-day
+- Leave
+
+Include overtime hours.
+
+Allow:
+
+- Attendance by individual employee.
+- Bulk daily attendance entry.
+- Monthly attendance calendar.
+- Attendance corrections with audit history.
+- Attendance summaries.
+
+Use attendance records for calculating daily-wage salaries.
+
+Piecework records should be entered separately and linked to the appropriate employee and work.
+
+---
+
+# 13. PAYROLL MANAGEMENT
+
+Create a payroll section.
+
+Payroll frequency may vary by employee:
+
+- Daily
+- Weekly
+- Monthly
+- Custom period
+
+Calculate salary based on each employee's assigned payment method.
+
+### Payroll calculations
+
+Fixed salary:
+
+Configured salary, adjusted according to authorised payable days and salary policy.
+
+Daily wage:
+
+Daily wage × payable attendance days.
+
+Piecework:
+
+Completed square feet × agreed rate per square foot.
+
+Add approved overtime where applicable.
+
+### Employee advances
+
+Allow recording salary advances.
+
+Important: Track the advance separately.
+
+Do not automatically deduct every advance from salary.
+
+During payroll creation, allow the owner to manually choose whether and how much of an outstanding advance should be deducted.
+
+### Payroll summary
+
+Show:
+
+- Employee
+- Payroll period
+- Attendance
+- Overtime
+- Piecework square feet
+- Rate
+- Gross earnings
+- Advance adjustment
+- Other authorised deductions
+- Net salary
+- Payment date
+- Payment method
+- Payment status
+
+Generate printable payroll statements.
+
+---
+
+# 14. SUPPLIERS AND PURCHASE MANAGEMENT
+
+Create a supplier module.
+
+Fields:
+
+- Supplier name
+- Contact person
+- Mobile
+- Address
+- GSTIN
+- Products supplied
+- Notes
+
+### Purchases
+
+Record:
+
+- Supplier
+- Invoice number
+- Purchase date
+- Items
+- Quantities
+- Unit
+- Purchase rates
+- GST
+- Total
+- Payment amount
+- Outstanding amount
+
+When a purchase is saved, automatically increase inventory stock.
+
+### Supplier payments
+
+Allow partial and full payments.
+
+Maintain:
+
+- Supplier purchase history
+- Supplier payment history
+- Outstanding balance
+
+Calculate:
+
+Supplier Balance = Total Purchases − Total Payments.
+
+Track supplier credit and due amounts.
+
+---
+
+# 15. INCOME AND EXPENSE MANAGEMENT
+
+Create a separate Income & Expenses module.
+
+This should be simple enough to operate daily.
+
+### Income tracking
+
+Automatically capture income-related records from:
+
+1. Window final bills.
+2. Hardware invoices.
+3. Customer payment receipts.
+
+Also allow manual income entries for other business income.
+
+Categories:
+
+- Window income
+- Hardware income
+- Other income
+
+Do not count the same payment twice.
+
+Keep invoice value separate from money actually received.
+
+### Expense tracking
+
+Allow two entry methods:
+
+**Simple Entry**
+
+- Date
+- Category
+- Description
+- Amount
+
+**Detailed Entry**
+
+- Date
+- Category
+- Supplier/person paid
+- Description
+- Payment method
+- Invoice/reference
+- Amount
+- Notes
+
+Expense categories should include:
+
+- Material purchases
+- Employee wages
+- Transportation
+- Fuel
+- Electricity
+- Rent
+- Tools and machinery
+- Repairs
+- Office expenses
+- Miscellaneous
+
+### Payment methods
+
+Support:
+
+- Cash
+- UPI
+- Bank transfer
+- Cheque
+
+For the initial version, provide simple daily income and expense totals.
+
+Do not build a complex multi-bank cashbook or individual account-balance reconciliation system unless explicitly requested later.
+
+### Daily summary
+
+Display:
+
+- Total window collections
+- Total hardware collections
+- Other income
+- Total expenses
+- Net daily cash movement
+
+Keep sales, receipts and expenses as separate records.
+
+Inventory purchases must increase stock and must not be confused with ordinary operating expenses. Show them separately in financial reports.
+
+---
+
+# 16. REPORTS AND ANALYTICS
+
+Create reporting dashboards.
+
+### Sales reports
+
+- Window sales
+- Hardware sales
+- Combined sales
+- Monthly sales
+- Yearly sales
+- Customer-wise sales
+- Product-wise sales
+
+### Collection reports
+
+- Customer advances
+- Payment receipts
+- Partial payments
+- Outstanding customers
+- Overdue bills
+
+### Inventory reports
+
+- Available inventory
+- Stock movements
+- Hardware sales deductions
+- Project material issues
+- Material usage
+- Returns
+- Wastage
+
+### Employee reports
+
+- Attendance
+- Overtime
+- Employee salaries
+- Piecework productivity
+- Payroll payments
+
+### Expense reports
+
+- Monthly expenses
+- Category-wise expenses
+- Supplier purchases
+- Employee wage costs
+
+### Profitability
+
+Calculate estimated profitability using:
+
+Sales excluding GST
+− Material cost consumed
+− Direct labour cost
+− Other project costs
+− Operating expenses.
+
+Show project-wise estimated profit.
+
+If actual cost information is missing, mark the profit as estimated or incomplete rather than presenting misleading figures.
+
+Allow date filters and export to Excel/CSV.
+
+---
+
+# 17. SETTINGS
+
+Create a comprehensive settings section.
+
+Allow editing of:
+
+- Business name
+- Business address
+- GSTIN
+- Phone
+- Email
+- Logo
+- Bank/payment information
+- Document prefixes
+- Numbering sequence
+- GST settings
+- Quotation validity
+- Standard terms
+- Inventory units
+- Employee wage settings
+- Project stages
+- Payment methods
+
+Create a Google Sheets database connection setup page.
+
+---
+
+# 18. USER INTERFACE DESIGN
+
+Create a clean, premium, professional ERP interface.
+
+Use a consistent navigation sidebar.
+
+Use a modern dashboard with easy-to-read numbers and tables.
+
+Design requirements:
+
+- Responsive for laptops and mobile phones.
+- Large, readable forms.
+- Searchable tables.
+- Filters.
+- Sorting.
+- Pagination.
+- Quick-add actions.
+- Edit functionality.
+- Confirmation before financial actions.
+- Clear payment statuses.
+- Clear project stages.
+- Indian currency formatting.
+- DD-MM-YYYY dates.
+
+Do not make the design unnecessarily complicated.
+
+Prioritise fast daily data entry.
+
+---
+
+# 19. SECURITY AND DATA INTEGRITY
+
+Implement:
+
+- Login authentication.
+- Owner and Staff roles.
+- Permission-based access.
+- Secure credentials.
+- Server-side validation.
+- Unique IDs.
+- Duplicate payment prevention.
+- Audit logs.
+- Historical price snapshots.
+- Document numbering protection.
+- Stock transaction ledgers.
+- Safe cancellation and reversal operations.
+- Backups and exports.
+
+Never permanently erase important financial or stock records.
+
+Use soft deletion, reversal transactions and audit history.
+
+For Google Sheets operations, use batched reads and writes, serialised financial operations, retry handling and appropriate concurrency protection.
+
+Never claim that multi-step Google Sheets updates are fully transactional. Implement recovery procedures for incomplete operations.
+
+---
+
+# 20. COMPLETE WORKFLOW TESTING
+
+Test the entire business operation before declaring the ERP ready.
+
+### Test 1: Window project
+
+- Create a new customer.
+- Record the enquiry.
+- Enter a manually estimated rough price.
+- Mark the customer as interested.
+- Schedule measurement.
+- Record measurements.
+- Generate E.
+- Generate a revised E version.
+- Approve FE.
+- Record an advance.
+- Create a fabrication job.
+- Issue inventory materials.
+- Record actual usage, returns and wastage.
+- Mark installation completed.
+- Generate B.
+- Record final customer payment.
+- Verify that outstanding becomes zero.
+- Verify that dashboard window sales and collections update correctly.
+
+### Test 2: Hardware sales
+
+- Select an inventory item.
+- Create a cash bill.
+- Create a GST invoice.
+- Create a credit sale.
+- Record partial payment.
+- Verify outstanding balance.
+- Verify automatic inventory deduction.
+- Verify that hardware sales update separately on the dashboard.
+
+### Test 3: Inventory purchases
+
+- Create a supplier.
+- Add a purchase.
+- Verify stock increases.
+- Record partial supplier payment.
+- Verify supplier balance.
+
+### Test 4: Employee payroll
+
+- Add a fixed-salary employee.
+- Add a daily-wage employee.
+- Add a piecework employee.
+- Record attendance.
+- Enter square feet completed.
+- Record salary advance.
+- Generate payroll.
+- Manually adjust the selected advance deduction.
+- Verify final payable amounts.
+
+### Test 5: Financial reports
+
+- Check window sales.
+- Check hardware sales.
+- Check actual collections.
+- Check outstanding payments.
+- Check supplier dues.
+- Check expenses.
+- Check payroll.
+- Check estimated profit.
+
+All calculations must be verified against the actual underlying records.
+
+---
+
+# 21. FINAL DEVELOPMENT INSTRUCTIONS
+
+Build the application in a maintainable, modular structure.
+
+Do not deliver only a dashboard mockup.
+
+Do not leave buttons inactive.
+
+Do not use sample figures as actual business metrics.
+
+Do not invent missing inventory rates.
+
+Do not automatically activate imported prices.
+
+Do not redesign the supplied HTML window billing generator.
+
+Do not duplicate customer records unnecessarily.
+
+Do not double-count customer advances.
+
+Do not double-deduct inventory.
+
+Do not automatically deduct employee advances without approval.
+
+Provide:
+
+1. Complete working application.
+2. Google Sheets database integration.
+3. All required database tabs and headers.
+4. Working forms and operations.
+5. Window billing HTML integration.
+6. Separate hardware billing.
+7. Employee attendance and payroll.
+8. Inventory and wastage management.
+9. Financial dashboard.
+10. PDF generation.
+11. Installation and deployment instructions.
+12. Environment variable setup instructions.
+13. Database initialisation instructions.
+14. Testing documentation.
+15. Backup and recovery instructions.
+
+**ULTIMATE OBJECTIVE**
+
+Build a complete business management ERP for UNIQUE ALUMINIUM & INTERIORS that allows the owner and operator to manage customer enquiries, window projects, quotations, hardware sales, inventory, fabrication, employees, salaries, income, expenses, suppliers and business profitability from one central application.
+
+Google Sheets must remain the central database, and the application must be reliable, expandable and easy to operate every day.

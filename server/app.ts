@@ -21,8 +21,23 @@ export function createApiApp(options?: { serverless?: boolean }): express.Expres
   app.set('trust proxy', 1);
   if (options?.serverless) {
     app.use((req, _res, next) => {
-      if (req.url && !req.url.startsWith('/api')) {
-        req.url = req.url.startsWith('/') ? `/api${req.url}` : `/api/${req.url}`;
+      if (req.url) {
+        const parsed = new URL(req.url, 'http://localhost');
+        if (
+          parsed.pathname === '/api/index' ||
+          parsed.pathname === '/api/index.js' ||
+          parsed.pathname === '/api'
+        ) {
+          const vpath = parsed.searchParams.get('__vpath');
+          if (vpath !== null) {
+            parsed.searchParams.delete('__vpath');
+            const qs = parsed.searchParams.toString();
+            const cleanPath = vpath.replace(/^\/+/, '');
+            req.url = `/api/${cleanPath}${qs ? `?${qs}` : ''}`;
+          }
+        } else if (!parsed.pathname.startsWith('/api')) {
+          req.url = req.url.startsWith('/') ? `/api${req.url}` : `/api/${req.url}`;
+        }
       }
       next();
     });

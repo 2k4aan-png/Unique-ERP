@@ -24,6 +24,8 @@ export function createApiApp(options?: { serverless?: boolean }): express.Expres
       if (req.url) {
         const parsed = new URL(req.url, 'http://localhost');
         if (
+          parsed.pathname === '/api/server' ||
+          parsed.pathname === '/api/server.js' ||
           parsed.pathname === '/api/index' ||
           parsed.pathname === '/api/index.js' ||
           parsed.pathname === '/api'
@@ -43,6 +45,10 @@ export function createApiApp(options?: { serverless?: boolean }): express.Expres
     });
   }
   app.use(express.json({ limit: '15mb' }));
+
+  app.get('/api/server', (_req, res) => {
+    res.json({ ok: true, sheetsConfigured: db.isGoogleSheetsActive() });
+  });
 
   // ---------- AUTH ROUTES ----------
   app.get('/api/auth/status', async (_req, res) => {

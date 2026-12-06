@@ -13,12 +13,8 @@ import {
   Settings,
   Menu,
   X,
-  LogOut,
-  Eye,
-  EyeOff,
-  Lock,
 } from 'lucide-react';
-import { apiRequest, setAuthToken, setUnauthorizedHandler } from './lib/api';
+import { apiRequest } from './lib/api';
 import { AuthUser, BusinessSettings, DEFAULT_BUSINESS_SETTINGS } from '../shared/types';
 import { DashboardModule } from './modules/DashboardModule';
 import { ClientsProjectsModule } from './modules/ClientsProjectsModule';
@@ -65,20 +61,18 @@ interface ToastItem {
   tone: 'info' | 'error';
 }
 
+const DIRECT_USER: AuthUser = {
+  id: 'owner-direct',
+  username: 'Unique',
+  fullName: 'Unique Aluminium',
+  role: 'OWNER',
+  active: true,
+  createdAt: '',
+};
+
 export default function App() {
-  const [bootLoading, setBootLoading] = useState(true);
-  const [setupRequired, setSetupRequired] = useState(false);
-  const [brandTitle, setBrandTitle] = useState('UNIQUE ALUMINIUM & INTERIORS');
-
-  const [user, setUser] = useState<AuthUser | null>(null);
+  const user = DIRECT_USER;
   const [settings, setSettings] = useState<BusinessSettings>(DEFAULT_BUSINESS_SETTINGS);
-
-  // Minimal Login / First-run Setup state
-  const [loginId, setLoginId] = useState('');
-  const [loginPassword, setLoginPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [authSubmitting, setAuthSubmitting] = useState(false);
-  const [authError, setAuthError] = useState('');
 
   const [activeNav, setActiveNav] = useState<NavId>('dashboard');
   const [navFilter, setNavFilter] = useState<string | undefined>(undefined);
@@ -99,181 +93,20 @@ export default function App() {
         settings: BusinessSettings;
       }>('/api/settings');
       setSettings(res.settings);
-      if (res.settings.businessName) {
-        setBrandTitle(res.settings.businessName);
-      }
     } catch {
       // ignore if initial settings fail
     }
   }, []);
 
-  const checkAuthStatus = useCallback(async () => {
-    setBootLoading(true);
-    try {
-      const res = await apiRequest<{
-        setupRequired: boolean;
-        businessName?: string;
-      }>('/api/auth/status', { skipAuth: true });
-      setSetupRequired(Boolean(res.setupRequired));
-      if (res.businessName) setBrandTitle(res.businessName);
-    } catch {
-      // keep default login state if status check temporarily fails
-    } finally {
-      setBootLoading(false);
-    }
-  }, []);
-
   useEffect(() => {
-    checkAuthStatus();
-    setUnauthorizedHandler(() => {
-      setAuthToken(null);
-      setUser(null);
-      setAuthError('Session expired. Please sign in again.');
-    });
-  }, [checkAuthStatus]);
-
-  const handleAuthSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthError('');
-    setAuthSubmitting(true);
-    try {
-      const endpoint = setupRequired ? '/api/auth/setup' : '/api/auth/login';
-      const res = await apiRequest<{
-        token: string;
-        user: AuthUser;
-      }>(endpoint, {
-        method: 'POST',
-        skipAuth: true,
-        body: {
-          username: loginId.trim(),
-          password: loginPassword,
-        },
-      });
-      setAuthToken(res.token);
-      setUser(res.user);
-      setSetupRequired(false);
-      setLoginPassword('');
-      await loadSettings();
-    } catch (err) {
-      setAuthError((err as Error).message || 'Invalid User ID or password.');
-    } finally {
-      setAuthSubmitting(false);
-    }
-  };
-
-  const handleSignOut = async () => {
-    try {
-      await apiRequest('/api/auth/logout', { method: 'POST' });
-    } catch {
-      // clear local session regardless
-    } finally {
-      setAuthToken(null);
-      setUser(null);
-      setLoginPassword('');
-      setAuthError('');
-      setMobileMenuOpen(false);
-    }
-  };
+    loadSettings();
+  }, [loadSettings]);
 
   const handleNavigate = (tab: string, filter?: string) => {
     setActiveNav(tab as NavId);
     setNavFilter(filter);
     setMobileMenuOpen(false);
   };
-
-  if (bootLoading) {
-    return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
-        <p className="text-xs sm:text-sm text-slate-500">Loading...</p>
-      </div>
-    );
-  }
-
-  // Minimal starting open page requiring User ID & Password
-  if (!user) {
-    return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
-        <div className="w-full max-w-sm bg-white border border-slate-200 rounded-xl p-6 sm:p-7 shadow-sm">
-          <div className="mb-6">
-            <div className="w-9 h-9 rounded-lg bg-slate-900 text-white flex items-center justify-center mb-4">
-              <Lock className="w-4 h-4" />
-            </div>
-            <h1 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 leading-snug">
-              {brandTitle}
-            </h1>
-            <p className="text-xs text-slate-500 mt-1">
-              {setupRequired
-                ? 'Set your initial User ID and password to enter the ERP.'
-                : 'Enter your User ID and password to continue.'}
-            </p>
-          </div>
-
-          <form onSubmit={handleAuthSubmit} className="space-y-4">
-            <div>
-              <label htmlFor="erp-user-id" className="block text-xs font-medium text-slate-700 mb-1.5">
-                User ID
-              </label>
-              <input
-                id="erp-user-id"
-                type="text"
-                autoComplete="username"
-                autoFocus
-                required
-                placeholder="Enter User ID"
-                value={loginId}
-                onChange={(e) => setLoginId(e.target.value)}
-                className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-500"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="erp-password" className="block text-xs font-medium text-slate-700 mb-1.5">
-                Password
-              </label>
-              <div className="relative">
-                <input
-                  id="erp-password"
-                  type={showPassword ? 'text' : 'password'}
-                  autoComplete={setupRequired ? 'new-password' : 'current-password'}
-                  required
-                  placeholder={setupRequired ? 'Minimum 6 characters' : 'Enter password'}
-                  value={loginPassword}
-                  onChange={(e) => setLoginPassword(e.target.value)}
-                  className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white pl-3 pr-10 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-500"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            {authError && (
-              <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700">
-                {authError}
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={authSubmitting}
-              className="w-full min-h-[40px] rounded-lg bg-slate-900 text-white text-sm font-medium hover:bg-slate-800 transition-colors disabled:opacity-60 cursor-pointer"
-            >
-              {authSubmitting
-                ? 'Verifying...'
-                : setupRequired
-                ? 'Create Account & Enter'
-                : 'Enter ERP'}
-            </button>
-          </form>
-        </div>
-      </div>
-    );
-  }
 
   const currentNavMeta = NAV_ITEMS.find((n) => n.id === activeNav) || NAV_ITEMS[0];
 
@@ -333,17 +166,6 @@ export default function App() {
             );
           })}
         </nav>
-
-        <div className="p-2.5 sm:p-3 border-t border-slate-800">
-          <button
-            type="button"
-            onClick={handleSignOut}
-            className="w-full flex items-center gap-2 px-2.5 sm:px-3 py-2 rounded-lg text-xs font-medium text-slate-300 hover:bg-slate-900 hover:text-white transition-colors cursor-pointer"
-          >
-            <LogOut className="w-3.5 h-3.5 shrink-0" />
-            <span>Sign Out</span>
-          </button>
-        </div>
       </aside>
 
       {/* Main Content Workspace */}

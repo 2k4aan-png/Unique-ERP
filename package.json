@@ -6,9 +6,9 @@
   "scripts": {
     "dev": "tsx server.ts",
     "start": "node server.ts",
-    "build": "vite build && esbuild server/vercelHandler.ts --bundle --platform=node --format=esm --packages=external --outfile=api/server.js && esbuild server/netlifyHandler.ts --bundle --platform=node --format=esm --packages=external --outfile=netlify/functions/api.mjs",
+    "build": "vite build",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js api/server.js netlify/functions/api.mjs",
+    "clean": "rm -rf dist server.js netlify/functions/api.mjs",
     "lint": "tsc --noEmit"
   },
   "dependencies": {

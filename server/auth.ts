@@ -1,8 +1,8 @@
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import type { Request, Response, NextFunction } from 'express';
-import { db } from './db/sheetsAdapter.ts';
-import type { AuthUser, UserRole } from '../shared/types.ts';
+import { db } from './db/sheetsAdapter.js';
+import type { AuthUser, UserRole } from '../shared/types.js';
 
 interface StoredUserRecord extends AuthUser {
   passwordHash: string;

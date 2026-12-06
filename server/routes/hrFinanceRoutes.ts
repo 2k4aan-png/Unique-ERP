@@ -2,9 +2,9 @@ import { Router } from 'express';
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
-import { db } from '../db/sheetsAdapter.ts';
-import { AuthedRequest, listStoredUsers, requireAuth, requireRole, saveStoredUser } from '../auth.ts';
-import { todayISO } from '../../shared/types.ts';
+import { db } from '../db/sheetsAdapter.js';
+import { AuthedRequest, listStoredUsers, requireAuth, requireRole, saveStoredUser } from '../auth.js';
+import { todayISO } from '../../shared/types.js';
 
 export const hrFinanceRouter = Router();
 hrFinanceRouter.use(requireAuth);

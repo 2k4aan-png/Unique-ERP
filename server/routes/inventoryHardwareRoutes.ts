@@ -2,9 +2,9 @@ import { Router } from 'express';
 import crypto from 'crypto';
 import { z } from 'zod';
 import * as XLSX from 'xlsx';
-import { db } from '../db/sheetsAdapter.ts';
-import { AuthedRequest, requireAuth, requireRole } from '../auth.ts';
-import { todayISO } from '../../shared/types.ts';
+import { db } from '../db/sheetsAdapter.js';
+import { AuthedRequest, requireAuth, requireRole } from '../auth.js';
+import { todayISO } from '../../shared/types.js';
 
 export const inventoryHardwareRouter = Router();
 inventoryHardwareRouter.use(requireAuth);

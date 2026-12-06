@@ -9,11 +9,11 @@ import {
   requireAuth,
   revokeSessionToken,
   setupInitialOwner,
-} from './auth.ts';
-import { crmRouter } from './routes/crmRoutes.ts';
-import { inventoryHardwareRouter } from './routes/inventoryHardwareRoutes.ts';
-import { hrFinanceRouter } from './routes/hrFinanceRoutes.ts';
-import { db } from './db/sheetsAdapter.ts';
+} from './auth.js';
+import { crmRouter } from './routes/crmRoutes.js';
+import { inventoryHardwareRouter } from './routes/inventoryHardwareRoutes.js';
+import { hrFinanceRouter } from './routes/hrFinanceRoutes.js';
+import { db } from './db/sheetsAdapter.js';
 
 export function createApiApp(options?: { serverless?: boolean }): express.Express {
   const app = express();
@@ -50,7 +50,7 @@ export function createApiApp(options?: { serverless?: boolean }): express.Expres
   }
   app.use(express.json({ limit: '15mb' }));
 
-  app.get('/api/server', (_req, res) => {
+  app.get(['/api', '/api/index', '/api/server'], (_req, res) => {
     res.json({ ok: true, sheetsConfigured: db.isGoogleSheetsActive() });
   });
 

@@ -1,5 +1,5 @@
 import serverless from 'serverless-http';
-import { createApiApp } from './app.ts';
+import { createApiApp } from './app.js';
 
 const app = createApiApp({ serverless: true });
 

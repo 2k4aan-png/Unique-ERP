@@ -7,7 +7,7 @@ import {
   SheetName,
   DEFAULT_BUSINESS_SETTINGS,
   BusinessSettings,
-} from '../../shared/types.ts';
+} from '../../shared/types.js';
 
 export type RowRecord = Record<string, string>;
 

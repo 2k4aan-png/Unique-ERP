@@ -2,8 +2,8 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
-import { createApiApp } from './server/app.ts';
-import { db } from './server/db/sheetsAdapter.ts';
+import { createApiApp } from './server/app.js';
+import { db } from './server/db/sheetsAdapter.js';
 
 async function startServer() {
   const app = createApiApp();

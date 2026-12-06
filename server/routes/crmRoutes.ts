@@ -4,15 +4,15 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { z } from 'zod';
-import { db } from '../db/sheetsAdapter.ts';
-import { AuthedRequest, requireAuth } from '../auth.ts';
+import { db } from '../db/sheetsAdapter.js';
+import { AuthedRequest, requireAuth } from '../auth.js';
 import {
   applyMeasurementRounding,
   convertToDecimalFeet,
   MeasurementUnit,
   RoundingRule,
   todayISO,
-} from '../../shared/types.ts';
+} from '../../shared/types.js';
 
 export const crmRouter = Router();
 crmRouter.use(requireAuth);

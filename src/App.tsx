@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import {
   LayoutDashboard,
   FolderKanban,
@@ -17,16 +17,37 @@ import {
 import { apiRequest } from './lib/api';
 import { AuthUser, BusinessSettings, DEFAULT_BUSINESS_SETTINGS } from '../shared/types';
 import { DashboardModule } from './modules/DashboardModule';
-import { ClientsProjectsModule } from './modules/ClientsProjectsModule';
-import { HardwareSalesModule } from './modules/HardwareSalesModule';
-import { InventoryRatesModule } from './modules/InventoryRatesModule';
-import { MaterialUsageWastageModule } from './modules/MaterialUsageWastageModule';
-import { EmployeesModule } from './modules/EmployeesModule';
-import { AttendancePayrollModule } from './modules/AttendancePayrollModule';
-import { IncomeExpensesModule } from './modules/IncomeExpensesModule';
-import { SuppliersPurchasesModule } from './modules/SuppliersPurchasesModule';
-import { ReportsModule } from './modules/ReportsModule';
-import { SettingsModule } from './modules/SettingsModule';
+
+const ClientsProjectsModule = lazy(() =>
+  import('./modules/ClientsProjectsModule').then((m) => ({ default: m.ClientsProjectsModule }))
+);
+const HardwareSalesModule = lazy(() =>
+  import('./modules/HardwareSalesModule').then((m) => ({ default: m.HardwareSalesModule }))
+);
+const InventoryRatesModule = lazy(() =>
+  import('./modules/InventoryRatesModule').then((m) => ({ default: m.InventoryRatesModule }))
+);
+const MaterialUsageWastageModule = lazy(() =>
+  import('./modules/MaterialUsageWastageModule').then((m) => ({ default: m.MaterialUsageWastageModule }))
+);
+const EmployeesModule = lazy(() =>
+  import('./modules/EmployeesModule').then((m) => ({ default: m.EmployeesModule }))
+);
+const AttendancePayrollModule = lazy(() =>
+  import('./modules/AttendancePayrollModule').then((m) => ({ default: m.AttendancePayrollModule }))
+);
+const IncomeExpensesModule = lazy(() =>
+  import('./modules/IncomeExpensesModule').then((m) => ({ default: m.IncomeExpensesModule }))
+);
+const SuppliersPurchasesModule = lazy(() =>
+  import('./modules/SuppliersPurchasesModule').then((m) => ({ default: m.SuppliersPurchasesModule }))
+);
+const ReportsModule = lazy(() =>
+  import('./modules/ReportsModule').then((m) => ({ default: m.ReportsModule }))
+);
+const SettingsModule = lazy(() =>
+  import('./modules/SettingsModule').then((m) => ({ default: m.SettingsModule }))
+);
 
 type NavId =
   | 'dashboard'
@@ -192,60 +213,71 @@ export default function App() {
         </header>
 
         <main className="flex-1 p-2.5 sm:p-6 pb-16 lg:pb-6 max-w-[1600px] w-full mx-auto">
-          {activeNav === 'dashboard' && <DashboardModule onNavigate={handleNavigate} />}
+          {activeNav === 'dashboard' ? (
+            <DashboardModule onNavigate={handleNavigate} />
+          ) : (
+            <Suspense
+              fallback={
+                <div className="space-y-4">
+                  <div className="h-12 bg-white border border-slate-200 rounded-xl animate-pulse" />
+                  <div className="h-64 bg-white border border-slate-200 rounded-xl animate-pulse" />
+                </div>
+              }
+            >
+              {activeNav === 'clients-projects' && (
+                <ClientsProjectsModule
+                  settings={settings}
+                  initialFilter={navFilter}
+                  onNotify={notify}
+                />
+              )}
 
-          {activeNav === 'clients-projects' && (
-            <ClientsProjectsModule
-              settings={settings}
-              initialFilter={navFilter}
-              onNotify={notify}
-            />
-          )}
+              {activeNav === 'hardware-sales' && (
+                <HardwareSalesModule user={user} settings={settings} onNotify={notify} />
+              )}
 
-          {activeNav === 'hardware-sales' && (
-            <HardwareSalesModule user={user} settings={settings} onNotify={notify} />
-          )}
+              {activeNav === 'inventory-rates' && (
+                <InventoryRatesModule
+                  user={user}
+                  settings={settings}
+                  initialFilter={navFilter}
+                  onNotify={notify}
+                />
+              )}
 
-          {activeNav === 'inventory-rates' && (
-            <InventoryRatesModule
-              user={user}
-              settings={settings}
-              initialFilter={navFilter}
-              onNotify={notify}
-            />
-          )}
+              {activeNav === 'material-usage' && <MaterialUsageWastageModule onNotify={notify} />}
 
-          {activeNav === 'material-usage' && <MaterialUsageWastageModule onNotify={notify} />}
+              {activeNav === 'employees' && (
+                <EmployeesModule user={user} settings={settings} onNotify={notify} />
+              )}
 
-          {activeNav === 'employees' && (
-            <EmployeesModule user={user} settings={settings} onNotify={notify} />
-          )}
+              {activeNav === 'attendance-payroll' && (
+                <AttendancePayrollModule user={user} settings={settings} onNotify={notify} />
+              )}
 
-          {activeNav === 'attendance-payroll' && (
-            <AttendancePayrollModule user={user} settings={settings} onNotify={notify} />
-          )}
+              {activeNav === 'income-expenses' && (
+                <IncomeExpensesModule
+                  settings={settings}
+                  onSettingsUpdated={setSettings}
+                  onNotify={notify}
+                />
+              )}
 
-          {activeNav === 'income-expenses' && (
-            <IncomeExpensesModule
-              settings={settings}
-              onSettingsUpdated={setSettings}
-              onNotify={notify}
-            />
-          )}
+              {activeNav === 'suppliers-purchases' && (
+                <SuppliersPurchasesModule settings={settings} onNotify={notify} />
+              )}
 
-          {activeNav === 'suppliers-purchases' && (
-            <SuppliersPurchasesModule settings={settings} onNotify={notify} />
-          )}
+              {activeNav === 'reports' && <ReportsModule onNotify={notify} />}
 
-          {activeNav === 'reports' && <ReportsModule onNotify={notify} />}
-
-          {activeNav === 'settings' && (
-            <SettingsModule
-              user={user}
-              settings={settings}
-              onSettingsUpdated={setSettings}
-              onNotify={notify}
-            />
+              {activeNav === 'settings' && (
+                <SettingsModule
+                  user={user}
+                  settings={settings}
+                  onSettingsUpdated={setSettings}
+                  onNotify={notify}
+                />
+              )}
+            </Suspense>
           )}
         </main>
       </div>

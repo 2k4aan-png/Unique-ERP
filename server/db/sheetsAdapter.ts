@@ -33,6 +33,7 @@ export interface DatabaseStatus {
  */
 export interface DatabaseAdapter {
   getAll(sheet: SheetName): Promise<RowRecord[]>;
+  getMany<T extends SheetName>(sheets: readonly T[], options?: { forceRefresh?: boolean }): Promise<Record<T, RowRecord[]>>;
   getById(sheet: SheetName, id: string): Promise<RowRecord | null>;
   insert(sheet: SheetName, row: RowRecord): Promise<RowRecord>;
   insertMany(sheet: SheetName, rows: RowRecord[]): Promise<RowRecord[]>;
@@ -47,7 +48,14 @@ export interface DatabaseAdapter {
 }
 
 const MAX_RETRIES = 4;
-const CACHE_TTL_MS = 12_000;
+const CACHE_TTL_MS = 45_000;
+
+function isMissingRangeError(err: unknown): boolean {
+  const e = err as { code?: number; status?: number; response?: { status?: number }; message?: string };
+  const code = e?.code || e?.status || e?.response?.status;
+  const msg = String(e?.message || '');
+  return code === 400 && /Unable to parse range|not found|does not exist/i.test(msg);
+}
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -250,6 +258,7 @@ export class GoogleSheetsDatabase implements DatabaseAdapter {
   private authError: string | null = null;
   private resolvedEmail: string = '';
   private cache = new Map<SheetName, { rows: RowRecord[]; fetchedAt: number }>();
+  private inFlightReads = new Map<SheetName, Promise<RowRecord[]>>();
   private sandboxStore = new Map<SheetName, RowRecord[]>();
   private writeQueue: Promise<unknown> = Promise.resolve();
   private schemaReady = false;
@@ -583,43 +592,142 @@ export class GoogleSheetsDatabase implements DatabaseAdapter {
     return this.withLock(() => this.initializeSchemaUnsafe());
   }
 
+  async getMany<T extends SheetName>(
+    sheets: readonly T[],
+    options?: { forceRefresh?: boolean }
+  ): Promise<Record<T, RowRecord[]>> {
+    const out = {} as Record<T, RowRecord[]>;
+    if (!this.isGoogleSheetsActive()) {
+      for (const sheet of sheets) {
+        out[sheet] = (this.sandboxStore.get(sheet) || []).map((r) => ({ ...r }));
+      }
+      return out;
+    }
+
+    const now = Date.now();
+    const forceRefresh = Boolean(options?.forceRefresh);
+    const missing: T[] = [];
+
+    for (const sheet of sheets) {
+      if (!forceRefresh) {
+        const cached = this.cache.get(sheet);
+        if (cached && now - cached.fetchedAt < CACHE_TTL_MS) {
+          out[sheet] = cached.rows.map((r) => ({ ...r }));
+          continue;
+        }
+      }
+      if (!missing.includes(sheet)) missing.push(sheet);
+    }
+
+    if (missing.length === 0) return out;
+
+    const sheetId = this.getSpreadsheetId();
+    const ranges = missing.map((sheet) => {
+      const lastCol = columnIndexToLetter(SHEET_HEADERS[sheet].length);
+      return `'${sheet}'!A2:${lastCol}`;
+    });
+
+    const fetchBatch = async () =>
+      withRetry(
+        () =>
+          this.sheetsClient!.spreadsheets.values.batchGet({
+            spreadsheetId: sheetId,
+            ranges,
+          }),
+        `getMany(${missing.length})`
+      );
+
+    let resp;
+    try {
+      resp = await fetchBatch();
+      this.schemaReady = true;
+    } catch (err) {
+      if (!this.schemaReady && isMissingRangeError(err)) {
+        await this.ensureSchemaReady();
+        resp = await fetchBatch();
+      } else {
+        throw err;
+      }
+    }
+
+    const fetchedAt = Date.now();
+    const valueRanges = resp.data.valueRanges || [];
+    missing.forEach((sheet, idx) => {
+      const headers = SHEET_HEADERS[sheet];
+      const values = valueRanges[idx]?.values || [];
+      const rows = values
+        .filter((row) => row.some((cell) => String(cell ?? '').trim() !== ''))
+        .map((row) => rowArrayToRecord(headers, row.map((v) => String(v ?? ''))));
+      this.cache.set(sheet, { rows, fetchedAt });
+      out[sheet] = rows.map((r) => ({ ...r }));
+    });
+
+    return out;
+  }
+
   async getAll(sheet: SheetName): Promise<RowRecord[]> {
     if (!this.isGoogleSheetsActive()) {
       return (this.sandboxStore.get(sheet) || []).map((r) => ({ ...r }));
     }
-
-    await this.ensureSchemaReady();
 
     const cached = this.cache.get(sheet);
     if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
       return cached.rows.map((r) => ({ ...r }));
     }
 
+    const pending = this.inFlightReads.get(sheet);
+    if (pending) {
+      const rows = await pending;
+      return rows.map((r) => ({ ...r }));
+    }
+
     const sheetId = this.getSpreadsheetId();
     const headers = SHEET_HEADERS[sheet];
     const lastCol = columnIndexToLetter(headers.length);
 
-    try {
-      const resp = await withRetry(
-        () =>
-          this.sheetsClient!.spreadsheets.values.get({
-            spreadsheetId: sheetId,
-            range: `'${sheet}'!A2:${lastCol}`,
-          }),
-        `getAll:${sheet}`
-      );
+    const readPromise = (async () => {
+      const fetchSingle = () =>
+        withRetry(
+          () =>
+            this.sheetsClient!.spreadsheets.values.get({
+              spreadsheetId: sheetId,
+              range: `'${sheet}'!A2:${lastCol}`,
+            }),
+          `getAll:${sheet}`
+        );
 
-      const values = resp.data.values || [];
-      const rows = values
-        .filter((row) => row.some((cell) => String(cell ?? '').trim() !== ''))
-        .map((row) => rowArrayToRecord(headers, row.map((v) => String(v ?? ''))));
+      try {
+        let resp;
+        try {
+          resp = await fetchSingle();
+          this.schemaReady = true;
+        } catch (err) {
+          if (!this.schemaReady && isMissingRangeError(err)) {
+            await this.ensureSchemaReady();
+            resp = await fetchSingle();
+          } else {
+            throw err;
+          }
+        }
 
-      this.cache.set(sheet, { rows, fetchedAt: Date.now() });
-      return rows.map((r) => ({ ...r }));
-    } catch (err) {
-      console.error(`[SheetsAdapter] Failed reading ${sheet}, falling back to cached/empty`, err);
-      throw err;
-    }
+        const values = resp.data.values || [];
+        const rows = values
+          .filter((row) => row.some((cell) => String(cell ?? '').trim() !== ''))
+          .map((row) => rowArrayToRecord(headers, row.map((v) => String(v ?? ''))));
+
+        this.cache.set(sheet, { rows, fetchedAt: Date.now() });
+        return rows;
+      } catch (err) {
+        console.error(`[SheetsAdapter] Failed reading ${sheet}, falling back to cached/empty`, err);
+        throw err;
+      } finally {
+        this.inFlightReads.delete(sheet);
+      }
+    })();
+
+    this.inFlightReads.set(sheet, readPromise);
+    const rows = await readPromise;
+    return rows.map((r) => ({ ...r }));
   }
 
   async getById(sheet: SheetName, id: string): Promise<RowRecord | null> {
@@ -892,9 +1000,10 @@ export class GoogleSheetsDatabase implements DatabaseAdapter {
   }
 
   async exportFullBackup(): Promise<Record<SheetName, RowRecord[]>> {
+    const all = await this.getMany(SHEET_NAMES, { forceRefresh: true });
     const out = {} as Record<SheetName, RowRecord[]>;
     for (const sheet of SHEET_NAMES) {
-      const rows = await this.getAll(sheet);
+      const rows = all[sheet] || [];
       // Redact password hashes from Settings during backup exports
       if (sheet === 'Settings') {
         out[sheet] = rows.filter((r) => !r.key.startsWith('erp_user:'));

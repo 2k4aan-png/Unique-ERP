@@ -979,42 +979,46 @@ hrFinanceRouter.get('/dashboard', async (req, res) => {
   try {
     const period = String(req.query.period || 'monthly'); // daily | monthly | yearly | all
     const refDate = String(req.query.date || todayISO());
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
 
-    const [
-      projects,
-      enquiries,
-      windowDocs,
-      hardwareSales,
-      hardwareItems,
-      payments,
-      inventory,
-      purchases,
-      supplierPayments,
-      issues,
-      wastage,
-      payroll,
-      expenses,
-      income,
-      piecework,
-      customers,
-    ] = await Promise.all([
-      db.getAll('Projects'),
-      db.getAll('Enquiries'),
-      db.getAll('Window_Documents'),
-      db.getAll('Hardware_Sales'),
-      db.getAll('Hardware_Sale_Items'),
-      db.getAll('Customer_Payments'),
-      db.getAll('Inventory_Master'),
-      db.getAll('Purchases'),
-      db.getAll('Supplier_Payments'),
-      db.getAll('Job_Material_Issues'),
-      db.getAll('Wastage'),
-      db.getAll('Payroll'),
-      db.getAll('Expense_Entries'),
-      db.getAll('Income_Entries'),
-      db.getAll('Piecework_Records'),
-      db.getAll('Customers'),
-    ]);
+    const batch = await db.getMany(
+      [
+        'Projects',
+        'Enquiries',
+        'Window_Documents',
+        'Hardware_Sales',
+        'Hardware_Sale_Items',
+        'Customer_Payments',
+        'Inventory_Master',
+        'Purchases',
+        'Supplier_Payments',
+        'Job_Material_Issues',
+        'Wastage',
+        'Payroll',
+        'Expense_Entries',
+        'Income_Entries',
+        'Piecework_Records',
+        'Customers',
+      ] as const,
+      { forceRefresh }
+    );
+
+    const projects = batch.Projects;
+    const enquiries = batch.Enquiries;
+    const windowDocs = batch.Window_Documents;
+    const hardwareSales = batch.Hardware_Sales;
+    const hardwareItems = batch.Hardware_Sale_Items;
+    const payments = batch.Customer_Payments;
+    const inventory = batch.Inventory_Master;
+    const purchases = batch.Purchases;
+    const supplierPayments = batch.Supplier_Payments;
+    const issues = batch.Job_Material_Issues;
+    const wastage = batch.Wastage;
+    const payroll = batch.Payroll;
+    const expenses = batch.Expense_Entries;
+    const income = batch.Income_Entries;
+    const piecework = batch.Piecework_Records;
+    const customers = batch.Customers;
 
     const activeProjects = projects.filter((p) => p.status !== 'DELETED');
     const activeProjectIds = new Set(activeProjects.map((p) => p.id));
@@ -2056,39 +2060,41 @@ hrFinanceRouter.get('/financial-statements', async (req, res) => {
     const fromDate = String(req.query.from || '').slice(0, 10);
     const toDate = String(req.query.to || todayISO()).slice(0, 10);
 
-    const [
-      projects,
-      windowDocs,
-      hardwareSales,
-      hardwareItems,
-      payments,
-      inventory,
-      purchases,
-      supplierPayments,
-      issues,
-      payroll,
-      expenses,
-      income,
-      piecework,
-      employees,
-      accounts,
-    ] = await Promise.all([
-      db.getAll('Projects'),
-      db.getAll('Window_Documents'),
-      db.getAll('Hardware_Sales'),
-      db.getAll('Hardware_Sale_Items'),
-      db.getAll('Customer_Payments'),
-      db.getAll('Inventory_Master'),
-      db.getAll('Purchases'),
-      db.getAll('Supplier_Payments'),
-      db.getAll('Job_Material_Issues'),
-      db.getAll('Payroll'),
-      db.getAll('Expense_Entries'),
-      db.getAll('Income_Entries'),
-      db.getAll('Piecework_Records'),
-      db.getAll('Employees'),
-      db.getAll('Financial_Accounts'),
-    ]);
+    const batch = await db.getMany(
+      [
+        'Projects',
+        'Window_Documents',
+        'Hardware_Sales',
+        'Hardware_Sale_Items',
+        'Customer_Payments',
+        'Inventory_Master',
+        'Purchases',
+        'Supplier_Payments',
+        'Job_Material_Issues',
+        'Payroll',
+        'Expense_Entries',
+        'Income_Entries',
+        'Piecework_Records',
+        'Employees',
+        'Financial_Accounts',
+      ] as const
+    );
+
+    const projects = batch.Projects;
+    const windowDocs = batch.Window_Documents;
+    const hardwareSales = batch.Hardware_Sales;
+    const hardwareItems = batch.Hardware_Sale_Items;
+    const payments = batch.Customer_Payments;
+    const inventory = batch.Inventory_Master;
+    const purchases = batch.Purchases;
+    const supplierPayments = batch.Supplier_Payments;
+    const issues = batch.Job_Material_Issues;
+    const payroll = batch.Payroll;
+    const expenses = batch.Expense_Entries;
+    const income = batch.Income_Entries;
+    const piecework = batch.Piecework_Records;
+    const employees = batch.Employees;
+    const accounts = batch.Financial_Accounts;
 
     const inPeriod = (dateStr?: string) => {
       if (!dateStr) return false;

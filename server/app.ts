@@ -23,7 +23,11 @@ export function createApiApp(options?: { serverless?: boolean }): express.Expres
     app.use((req, _res, next) => {
       if (req.url) {
         const parsed = new URL(req.url, 'http://localhost');
-        if (
+        if (parsed.pathname.startsWith('/.netlify/functions/api')) {
+          const rest = parsed.pathname.slice('/.netlify/functions/api'.length).replace(/^\/+/, '');
+          const qs = parsed.searchParams.toString();
+          req.url = rest ? `/api/${rest}${qs ? `?${qs}` : ''}` : `/api/server${qs ? `?${qs}` : ''}`;
+        } else if (
           parsed.pathname === '/api/server' ||
           parsed.pathname === '/api/server.js' ||
           parsed.pathname === '/api/index' ||

@@ -17,7 +17,10 @@ import {
 export const crmRouter = Router();
 crmRouter.use(requireAuth);
 
-const PDF_UPLOAD_DIR = process.env.VERCEL
+const IS_SERVERLESS = Boolean(
+  process.env.VERCEL || process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME
+);
+const PDF_UPLOAD_DIR = IS_SERVERLESS
   ? path.resolve(os.tmpdir(), 'unique-erp-pdfs')
   : path.resolve(process.cwd(), 'uploads', 'project-pdfs');
 const MAX_PDF_BYTES = 10 * 1024 * 1024; // 10 MB

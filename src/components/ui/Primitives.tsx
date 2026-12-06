@@ -136,10 +136,10 @@ export function Modal({
 }) {
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/50 sm:p-4 overflow-y-auto">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-2.5 pb-20 sm:p-4 overflow-y-auto">
       <div
         className={cn(
-          'w-full bg-white rounded-t-2xl sm:rounded-xl border border-slate-200 shadow-xl sm:my-auto flex flex-col max-h-[90dvh] sm:max-h-[86vh]',
+          'w-full bg-white rounded-xl border border-slate-200 shadow-xl my-auto flex flex-col max-h-[80dvh] sm:max-h-[86vh]',
           maxWidth
         )}
       >
@@ -157,7 +157,7 @@ export function Modal({
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="p-3.5 sm:p-5 overflow-y-auto pb-safe">{children}</div>
+        <div className="p-3.5 sm:p-5 overflow-y-auto">{children}</div>
       </div>
     </div>
   );

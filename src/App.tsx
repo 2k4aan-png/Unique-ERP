@@ -166,7 +166,7 @@ export default function App() {
           </button>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-2.5 sm:px-3 py-2.5 sm:py-3 space-y-0.5">
+        <nav className="flex-1 overflow-y-auto px-2.5 sm:px-3 py-2.5 sm:py-3 pb-20 lg:pb-3 space-y-0.5">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeNav === item.id;
@@ -191,28 +191,56 @@ export default function App() {
 
       {/* Main Content Workspace */}
       <div className="flex-1 min-w-0 flex flex-col min-h-screen">
-        <header className="sticky top-0 z-20 bg-white/95 backdrop-blur-sm border-b border-slate-200 px-3 sm:px-6 h-11 sm:h-14 flex items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-1.5 -ml-1 rounded-lg text-slate-700 hover:bg-slate-100 cursor-pointer"
-              aria-label="Open navigation"
-            >
-              <Menu className="w-4 h-4" />
-            </button>
-            <div className="min-w-0">
-              <h2 className="text-xs sm:text-base font-semibold text-slate-900 truncate leading-tight">
-                {currentNavMeta.label}
-              </h2>
-              <p className="text-[10px] text-slate-500 truncate lg:hidden leading-tight">
-                {settings.businessName || 'UNIQUE ALUMINIUM'}
-              </p>
+        <header className="sticky top-0 z-20 bg-white/95 backdrop-blur-sm border-b border-slate-200">
+          <div className="px-3 sm:px-6 h-11 sm:h-14 flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                className="lg:hidden p-1.5 -ml-1 rounded-lg text-slate-700 hover:bg-slate-100 cursor-pointer"
+                aria-label="Open navigation"
+              >
+                <Menu className="w-4 h-4" />
+              </button>
+              <div className="min-w-0">
+                <h2 className="text-xs sm:text-base font-semibold text-slate-900 truncate leading-tight">
+                  {currentNavMeta.label}
+                </h2>
+                <p className="text-[10px] text-slate-500 truncate lg:hidden leading-tight">
+                  {settings.businessName || 'UNIQUE ALUMINIUM'}
+                </p>
+              </div>
             </div>
           </div>
+
+          {/* Mobile Top Quick-Tab Strip (avoids bottom-right floating host badges) */}
+          <nav
+            aria-label="Mobile quick navigation"
+            className="lg:hidden border-t border-slate-100 px-2 py-1.5 flex items-center gap-1 overflow-x-auto no-scrollbar"
+          >
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = activeNav === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleNavigate(item.id)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
         </header>
 
-        <main className="flex-1 p-2.5 sm:p-6 pb-16 lg:pb-6 max-w-[1600px] w-full mx-auto">
+        <main className="flex-1 p-2.5 sm:p-6 pb-24 lg:pb-6 max-w-[1600px] w-full mx-auto">
           {activeNav === 'dashboard' ? (
             <DashboardModule onNavigate={handleNavigate} />
           ) : (
@@ -282,52 +310,9 @@ export default function App() {
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation Bar */}
-      <nav
-        aria-label="Mobile quick navigation"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-sm border-t border-slate-200 pb-safe"
-      >
-        <div className="grid grid-cols-5 h-12">
-          {(
-            [
-              { id: 'dashboard', label: 'Home', icon: LayoutDashboard },
-              { id: 'clients-projects', label: 'Projects', icon: FolderKanban },
-              { id: 'material-usage', label: 'Materials', icon: Scissors },
-              { id: 'hardware-sales', label: 'Hardware', icon: ShoppingCart },
-            ] as const
-          ).map((item) => {
-            const Icon = item.icon;
-            const active = activeNav === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleNavigate(item.id)}
-                className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer ${
-                  active ? 'text-slate-950 font-semibold' : 'text-slate-500'
-                }`}
-              >
-                <Icon className={`w-4 h-4 ${active ? 'text-slate-950' : 'text-slate-400'}`} />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen(true)}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer ${
-              mobileMenuOpen ? 'text-slate-950 font-semibold' : 'text-slate-500'
-            }`}
-          >
-            <Menu className="w-4 h-4 text-slate-500" />
-            <span>More</span>
-          </button>
-        </div>
-      </nav>
-
-      {/* In-App Toast Stack */}
+      {/* In-App Toast Stack (top-anchored on mobile to stay clear of bottom-right floating badges) */}
       {toasts.length > 0 && (
-        <div className="fixed bottom-14 lg:bottom-4 left-2.5 right-2.5 sm:left-auto sm:right-4 z-50 space-y-2 sm:max-w-sm sm:w-full pointer-events-none">
+        <div className="fixed top-24 lg:top-auto lg:bottom-4 left-2.5 right-2.5 sm:left-auto sm:right-4 z-50 space-y-2 sm:max-w-sm sm:w-full pointer-events-none">
           {toasts.map((t) => (
             <div
               key={t.id}

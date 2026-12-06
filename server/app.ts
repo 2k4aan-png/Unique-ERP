@@ -15,10 +15,18 @@ import { inventoryHardwareRouter } from './routes/inventoryHardwareRoutes.ts';
 import { hrFinanceRouter } from './routes/hrFinanceRoutes.ts';
 import { db } from './db/sheetsAdapter.ts';
 
-export function createApiApp(): express.Express {
+export function createApiApp(options?: { serverless?: boolean }): express.Express {
   const app = express();
 
   app.set('trust proxy', 1);
+  if (options?.serverless) {
+    app.use((req, _res, next) => {
+      if (req.url && !req.url.startsWith('/api')) {
+        req.url = req.url.startsWith('/') ? `/api${req.url}` : `/api/${req.url}`;
+      }
+      next();
+    });
+  }
   app.use(express.json({ limit: '15mb' }));
 
   // ---------- AUTH ROUTES ----------

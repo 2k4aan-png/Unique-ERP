@@ -20,8 +20,21 @@ export interface AuthedRequest extends Request {
   user?: AuthUser;
 }
 
-// Signing secret from env or ephemeral per-process CSPRNG key
-const SESSION_SECRET = process.env.AUTH_SECRET || crypto.randomBytes(32).toString('hex');
+// Signing secret: explicit AUTH_SECRET, or derived from server-side Google private key so Vercel serverless instances stay consistent, else ephemeral CSPRNG key
+function resolveSessionSecret(): string {
+  if (process.env.AUTH_SECRET && process.env.AUTH_SECRET.trim().length >= 16) {
+    return process.env.AUTH_SECRET.trim();
+  }
+  if (process.env.GOOGLE_PRIVATE_KEY && process.env.GOOGLE_PRIVATE_KEY.trim().length > 32) {
+    return crypto
+      .createHash('sha256')
+      .update(`unique-erp-session-v1:${process.env.GOOGLE_PRIVATE_KEY}:${process.env.GOOGLE_SHEET_ID || ''}`)
+      .digest('hex');
+  }
+  return crypto.randomBytes(32).toString('hex');
+}
+
+const SESSION_SECRET = resolveSessionSecret();
 const SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
 const revokedTokens = new Set<string>();
 

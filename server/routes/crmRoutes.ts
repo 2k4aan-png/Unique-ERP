@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { z } from 'zod';
 import { db } from '../db/sheetsAdapter.ts';
@@ -16,7 +17,9 @@ import {
 export const crmRouter = Router();
 crmRouter.use(requireAuth);
 
-const PDF_UPLOAD_DIR = path.resolve(process.cwd(), 'uploads', 'project-pdfs');
+const PDF_UPLOAD_DIR = process.env.VERCEL
+  ? path.resolve(os.tmpdir(), 'unique-erp-pdfs')
+  : path.resolve(process.cwd(), 'uploads', 'project-pdfs');
 const MAX_PDF_BYTES = 10 * 1024 * 1024; // 10 MB
 
 function ensurePdfUploadDir() {

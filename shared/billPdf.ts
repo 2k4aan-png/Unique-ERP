@@ -150,6 +150,27 @@ export function resolveBrandPhone(rawPhone?: string): string {
   return trimmed;
 }
 
+function formatQtyUnit(qtyRaw: string | undefined, unitRaw: string | undefined): string {
+  const qtyNum = Number(qtyRaw || 0);
+  const qtyStr = Number.isFinite(qtyNum)
+    ? Number.isInteger(qtyNum)
+      ? String(qtyNum)
+      : qtyNum.toFixed(2).replace(/\.?0+$/, '')
+    : String(qtyRaw || '0');
+  const u = String(unitRaw || '').trim();
+  const low = u.toLowerCase();
+  if (!u) return qtyStr;
+  if (low === 'pieces' || low === 'piece' || low === 'pcs' || low === 'pc') {
+    return `${qtyStr} ${qtyNum === 1 ? 'Pc' : 'Pcs'}`;
+  }
+  if (low.includes('sq') || low === 'sft') return `${qtyStr} Sq.Ft`;
+  if (low === 'meter' || low === 'metre' || low === 'meters' || low === 'mtr') return `${qtyStr} Mtr`;
+  if (low === 'roll' || low === 'rolls') return `${qtyStr} ${qtyNum === 1 ? 'Roll' : 'Rolls'}`;
+  if (low === 'pair' || low === 'pairs') return `${qtyStr} ${qtyNum === 1 ? 'Pair' : 'Pairs'}`;
+  if (low === 'kg' || low === 'kgs') return `${qtyStr} Kg`;
+  return `${qtyStr} ${u}`;
+}
+
 function twoDigitWords(n: number): string {
   const ones = [
     '',
@@ -264,26 +285,27 @@ interface CompactTotalRow {
 }
 
 /**
- * Generates a compact, executive A5-width (148mm) branded PDF bill whose page height
- * fits the exact bill content cleanly — sharp and readable on phones, zero awkward white space.
+ * Generates a crisp, compact A5-portrait (148mm wide, minimum 168mm tall so portrait orientation
+ * never swaps or clips) branded PDF bill with zero awkward blank space.
+ * Supports multi-page A5 cleanly when a bill has many items.
  * Works identically in browser (jsPDF) and Node.js / Vercel serverless functions.
  */
 export function createCompactHardwareBillDoc(
   sale: CompactHardwareSaleInput,
   settings: BusinessSettings
 ): jsPDF {
-  const PAGE_W = 148; // A5 portrait width (ideal for mobile viewing & counter receipt printing)
-  const L = 9;
-  const R = PAGE_W - 9; // 139
-  const W = R - L; // 130
+  const PAGE_W = 148; // A5 portrait width (148mm)
+  const L = 9.5;
+  const R = PAGE_W - 9.5; // 138.5
+  const W = R - L; // 129
 
-  // Table column coordinates across 130mm width
-  const C_SL = L; // 9 (w 8)
-  const C_ITEM = L + 8; // 17 (w 61)
-  const C_QTY = L + 69; // 78 (w 20)
-  const C_RATE = L + 89; // 98 (w 19)
-  const C_AMT = L + 108; // 117 (w 22)
-  const C_END = R; // 139
+  // Table column coordinates across 129mm width (generous right breathing room for all fonts)
+  const C_SL = L; // 9.5 (w 8)
+  const C_ITEM = L + 8; // 17.5 (w 56)
+  const C_QTY = L + 64; // 73.5 (w 19)
+  const C_RATE = L + 83; // 92.5 (w 21)
+  const C_AMT = L + 104; // 113.5 (w 25)
+  const C_END = R; // 138.5
 
   const brandPrefix = settings.brandPrefix || 'Unique';
   const brandSuffix = settings.brandSuffix || 'ALUMINIUM & INTERIORS';
@@ -295,7 +317,7 @@ export function createCompactHardwareBillDoc(
   const email = resolveBrandEmail(settings.email);
   const bankAccNo = settings.bankAccNo || '313105000705';
   const bankIfsc = settings.bankIfsc || 'ICIC0003131';
-  const bankBranch = settings.bankBranch || 'ICICI BANK';
+  const bankBranch = (settings.bankBranch || 'ICICI BANK').split(',')[0].trim();
 
   const docType = String(sale.doc_type || 'CASH BILL').toUpperCase();
   const isGstInvoice = docType.includes('GST');
@@ -314,7 +336,7 @@ export function createCompactHardwareBillDoc(
           sl: String(idx + 1),
           title: it.item_name || 'Hardware Item',
           subtitle: isGstInvoice && Number(it.gst_rate || 0) > 0 ? `GST ${it.gst_rate}%` : '',
-          qty: `${it.qty || '0'} ${it.unit || ''}`.trim(),
+          qty: formatQtyUnit(it.qty, it.unit),
           rate: formatAmountPdf(it.applied_rate || 0),
           amount: Number(it.line_total || 0),
         }))
@@ -357,212 +379,253 @@ export function createCompactHardwareBillDoc(
   }
   totals.push({ label: isPaid ? 'STATUS' : 'BALANCE DUE', amount: balance, bold: true, highlight: 'balance' });
 
-  // Measure dynamic layout heights first with a scratch jsPDF instance
+  // Measure layout with scratch A5 jsPDF instance (strictly portrait: 148 x 210)
   const probe = new jsPDF({ unit: 'mm', format: [PAGE_W, 210], orientation: 'portrait' });
   const measuredRows = rows.map((row) => {
     probe.setFont('helvetica', 'bold');
     probe.setFontSize(8.1);
     const titleLines: string[] = probe.splitTextToSize(row.title, C_QTY - C_ITEM - 3.5);
     const subLines: string[] = row.subtitle ? [row.subtitle] : [];
-    const contentH = titleLines.length * 3.5 + subLines.length * 2.9;
-    const rowH = Math.max(7.2, contentH + 3.2);
+    const contentH = titleLines.length * 3.6 + subLines.length * 2.9;
+    const rowH = Math.max(8.5, contentH + 3.8);
     return { row, titleLines, subLines, rowH };
   });
 
   probe.setFont('helvetica', 'normal');
-  probe.setFontSize(6.6);
-  const addrLines: string[] = probe.splitTextToSize(address, 64).slice(0, 2);
-  const notesLines: string[] = notes ? probe.splitTextToSize(`Note: ${notes}`, W - 6).slice(0, 2) : [];
+  probe.setFontSize(6.2);
+  const addrLines: string[] = probe.splitTextToSize(address, 60).slice(0, 2);
+  const notesLines: string[] = notes ? probe.splitTextToSize(`Notes: ${notes}`, W - 6).slice(0, 2) : [];
 
-  const headerH = 21.5 + (addrLines.length > 1 ? 2.5 : 0);
-  const titleBandH = 8.5;
-  const infoCardH = partyGstin ? 20.5 : 18;
-  const tableHeaderH = 6.8;
+  const headerBandH = 26;
+  const titleBandH = 10;
+  const infoCardH = partyGstin ? 22 : 19.5;
+  const tableHeaderH = 7.4;
   const tableBodyH = measuredRows.reduce((s, r) => s + r.rowH, 0);
-  const notesH = notesLines.length > 0 ? notesLines.length * 3.1 + 4 : 0;
-  const totalRowH = 5.6;
-  const totalsH = Math.max(21, totals.length * totalRowH);
-  const showBankBox = !isPaid || isGstInvoice || Boolean(settings.upiId);
-  const leftMetaH = showBankBox ? 24.5 : 13;
-  const summarySectionH = Math.max(totalsH, leftMetaH) + 4;
-  const footerH = 22;
-  const bottomPad = 6.5;
+  const notesH = notesLines.length > 0 ? notesLines.length * 3.2 + 4.5 : 0;
+  const totalRowH = 6.5;
+  const totalsH = Math.max(26, totals.length * totalRowH);
+  const leftMetaH = 26;
+  const summaryH = Math.max(totalsH, leftMetaH);
+  const footerH = 24;
+  const bottomMargin = 8;
 
-  const computedPageH =
-    headerH +
+  const singlePageNeededH =
+    headerBandH +
     titleBandH +
     infoCardH +
-    3.5 +
+    4.5 +
     tableHeaderH +
     tableBodyH +
     notesH +
-    4.5 +
-    summarySectionH +
+    5.5 +
+    summaryH +
+    6.5 +
     footerH +
-    bottomPad;
+    bottomMargin;
 
-  // Compact minimum height (132mm) so even a 1-item cash bill looks crisp & well-proportioned;
-  // automatically grows cleanly for larger bills without awkward dead white space.
-  const PAGE_H = Math.max(132, Math.ceil(computedPageH));
+  // CRITICAL: PAGE_H must ALWAYS be strictly greater than PAGE_W (148mm) so jsPDF never swaps
+  // width and height in portrait mode. Standard compact range: 156mm .. 260mm single page,
+  // or standard A5 (210mm) multi-page when a bill has many line items.
+  const useMultiPage = singlePageNeededH > 260;
+  const PAGE_H = useMultiPage ? 210 : Math.max(156, Math.ceil(singlePageNeededH));
   const doc = new jsPDF({ unit: 'mm', format: [PAGE_W, PAGE_H], orientation: 'portrait' });
 
-  // ---------- TOP ARCHITECTURAL BRAND BAR ----------
-  doc.setFillColor(BRAND_GREEN[0], BRAND_GREEN[1], BRAND_GREEN[2]);
-  doc.rect(0, 0, PAGE_W, 2.2, 'F');
-  doc.setFillColor(BRAND_SLATE[0], BRAND_SLATE[1], BRAND_SLATE[2]);
-  doc.rect(0, 2.2, PAGE_W, 0.55, 'F');
+  const drawPageHeader = (pageNum: number): number => {
+    // Soft tinted top header band for refined executive look
+    doc.setFillColor(SURFACE_TINT[0], SURFACE_TINT[1], SURFACE_TINT[2]);
+    doc.rect(0, 0, PAGE_W, headerBandH, 'F');
 
-  // ---------- HEADER: LOGO LOCKUP + BUSINESS CONTACT ----------
-  const hTop = 6.5;
-  drawUniqueP1Mark(doc, L, hTop, 11);
+    // Architectural top brand bar (#15803D + #0F172A hairline)
+    doc.setFillColor(BRAND_GREEN[0], BRAND_GREEN[1], BRAND_GREEN[2]);
+    doc.rect(0, 0, PAGE_W, 2.4, 'F');
+    doc.setFillColor(BRAND_SLATE[0], BRAND_SLATE[1], BRAND_SLATE[2]);
+    doc.rect(0, 2.4, PAGE_W, 0.55, 'F');
 
-  const lockX = L + 13.5;
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(14.5);
-  doc.setTextColor(BRAND_SLATE[0], BRAND_SLATE[1], BRAND_SLATE[2]);
-  doc.text(brandPrefix, lockX, hTop + 4.8);
+    // Left: Official P1 Architectural Mark + Stacked Brand Wordmark
+    const hTop = 7;
+    drawUniqueP1Mark(doc, L, hTop, 11.5);
 
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(6.1);
-  doc.setTextColor(BRAND_GREEN[0], BRAND_GREEN[1], BRAND_GREEN[2]);
-  doc.text(brandSuffix, lockX, hTop + 8.1);
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(5.4);
-  doc.setTextColor(TEXT_MUTED[0], TEXT_MUTED[1], TEXT_MUTED[2]);
-  doc.text('uPVC & ALUMINIUM SYSTEMS · SINCE 1996', lockX, hTop + 10.9);
-
-  // Right: Address, Contact, GSTIN
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(6.4);
-  doc.setTextColor(TEXT_MUTED[0], TEXT_MUTED[1], TEXT_MUTED[2]);
-  doc.text(addrLines, R, hTop + 2.5, { align: 'right' });
-
-  const cY = hTop + 2.5 + addrLines.length * 2.8 + 0.5;
-  doc.setTextColor(TEXT_DARK[0], TEXT_DARK[1], TEXT_DARK[2]);
-  doc.text(`${phone}  ·  ${email}`, R, cY, { align: 'right' });
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(6.6);
-  doc.setTextColor(BRAND_SLATE[0], BRAND_SLATE[1], BRAND_SLATE[2]);
-  doc.text(`GSTIN: ${gstin}`, R, cY + 3.1, { align: 'right' });
-
-  let y = Math.max(hTop + 13.5, cY + 5);
-  doc.setDrawColor(BRAND_SLATE[0], BRAND_SLATE[1], BRAND_SLATE[2]);
-  doc.setLineWidth(0.45);
-  doc.line(L, y, R, y);
-
-  // ---------- DOCUMENT TITLE & STATUS TAG ----------
-  y += 5.2;
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10);
-  doc.setTextColor(BRAND_SLATE[0], BRAND_SLATE[1], BRAND_SLATE[2]);
-  doc.text(docType, L, y);
-
-  const badgeLabel = isPaid ? 'PAID IN FULL' : `BALANCE Rs. ${formatAmountPdf(balance)}`;
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(6.6);
-  const tagW = doc.getTextWidth(badgeLabel) + 6;
-  const tagX = R - tagW;
-  const tagY = y - 3.7;
-  if (isPaid) {
-    doc.setFillColor(GREEN_TINT[0], GREEN_TINT[1], GREEN_TINT[2]);
-    doc.setDrawColor(BRAND_GREEN[0], BRAND_GREEN[1], BRAND_GREEN[2]);
-    doc.setTextColor(BRAND_GREEN[0], BRAND_GREEN[1], BRAND_GREEN[2]);
-  } else {
-    doc.setFillColor(AMBER_TINT[0], AMBER_TINT[1], AMBER_TINT[2]);
-    doc.setDrawColor(AMBER_TEXT[0], AMBER_TEXT[1], AMBER_TEXT[2]);
-    doc.setTextColor(AMBER_TEXT[0], AMBER_TEXT[1], AMBER_TEXT[2]);
-  }
-  doc.setLineWidth(0.25);
-  doc.roundedRect(tagX, tagY, tagW, 4.7, 1, 1, 'FD');
-  doc.text(badgeLabel, tagX + tagW / 2, tagY + 3.25, { align: 'center' });
-
-  // ---------- CUSTOMER & BILL META CARD ----------
-  y += 2.6;
-  const splitX = L + 74;
-  doc.setFillColor(SURFACE_TINT[0], SURFACE_TINT[1], SURFACE_TINT[2]);
-  doc.setDrawColor(BORDER_LIGHT[0], BORDER_LIGHT[1], BORDER_LIGHT[2]);
-  doc.setLineWidth(0.22);
-  doc.roundedRect(L, y, W, infoCardH, 1.3, 1.3, 'FD');
-  doc.line(splitX, y, splitX, y + infoCardH);
-
-  // Left: Bill To
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(6);
-  doc.setTextColor(BRAND_GREEN[0], BRAND_GREEN[1], BRAND_GREEN[2]);
-  doc.text('BILL TO', L + 2.8, y + 3.9);
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.2);
-  doc.setTextColor(BRAND_SLATE[0], BRAND_SLATE[1], BRAND_SLATE[2]);
-  doc.text(partyName, L + 2.8, y + 8.3, { maxWidth: splitX - L - 5.5 });
-
-  let py = y + 12.1;
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.2);
-  doc.setTextColor(TEXT_DARK[0], TEXT_DARK[1], TEXT_DARK[2]);
-  if (partyPhone) {
-    doc.text(`Phone: ${partyPhone}`, L + 2.8, py);
-    py += 3.4;
-  }
-  if (partyGstin) {
+    const lockX = L + 14;
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(6.8);
+    doc.setFontSize(15);
     doc.setTextColor(BRAND_SLATE[0], BRAND_SLATE[1], BRAND_SLATE[2]);
-    doc.text(`GSTIN: ${partyGstin}`, L + 2.8, Math.min(py, y + infoCardH - 2));
-  }
+    doc.text(brandPrefix, lockX, hTop + 5);
 
-  // Right: Bill No, Date, Payment
-  const metaRows = [
-    { label: 'BILL NO.', value: invoiceNo, highlight: true },
-    { label: 'DATE', value: saleDateStr, highlight: false },
-    { label: 'PAYMENT', value: payMethod, highlight: false },
-  ];
-  const mRowH = infoCardH / 3;
-  metaRows.forEach((mr, idx) => {
-    const ry = y + idx * mRowH;
-    if (idx > 0) {
-      doc.setDrawColor(BORDER_SUBTLE[0], BORDER_SUBTLE[1], BORDER_SUBTLE[2]);
-      doc.setLineWidth(0.18);
-      doc.line(splitX, ry, R, ry);
-    }
-    const ty = ry + mRowH / 2 + 1.05;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.2);
+    doc.setTextColor(BRAND_GREEN[0], BRAND_GREEN[1], BRAND_GREEN[2]);
+    doc.text(brandSuffix, lockX, hTop + 8.4);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(5.4);
+    doc.setTextColor(TEXT_MUTED[0], TEXT_MUTED[1], TEXT_MUTED[2]);
+    doc.text('uPVC & ALUMINIUM SYSTEMS · SINCE 1996', lockX, hTop + 11.4);
+
+    // Right: Business Address, Contact, GSTIN (clean right margin inside R)
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.1);
+    doc.setTextColor(TEXT_MUTED[0], TEXT_MUTED[1], TEXT_MUTED[2]);
+    doc.text(addrLines, R - 0.5, hTop + 2.4, { align: 'right' });
+
+    const cY = hTop + 2.4 + addrLines.length * 2.85 + 0.6;
+    doc.setTextColor(TEXT_DARK[0], TEXT_DARK[1], TEXT_DARK[2]);
+    doc.text(`${phone}  |  ${email}`, R - 0.5, cY, { align: 'right' });
+
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(6.5);
-    doc.setTextColor(TEXT_MUTED[0], TEXT_MUTED[1], TEXT_MUTED[2]);
-    doc.text(mr.label, splitX + 2.8, ty);
+    doc.setTextColor(BRAND_SLATE[0], BRAND_SLATE[1], BRAND_SLATE[2]);
+    doc.text(`GSTIN: ${gstin}`, R - 0.5, cY + 3.1, { align: 'right' });
 
+    // Clean bottom border of header band
+    doc.setDrawColor(BRAND_SLATE[0], BRAND_SLATE[1], BRAND_SLATE[2]);
+    doc.setLineWidth(0.45);
+    doc.line(0, headerBandH, PAGE_W, headerBandH);
+
+    // Subtle micro-footer on every page
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(5.6);
+    doc.setTextColor(TEXT_MUTED[0], TEXT_MUTED[1], TEXT_MUTED[2]);
+    doc.text(
+      `Thank you for your business · ${brandPrefix} ${brandSuffix} · ${phone} · ${email}`,
+      PAGE_W / 2,
+      PAGE_H - 4.4,
+      { align: 'center' }
+    );
+    if (useMultiPage) {
+      doc.text(`Page ${pageNum}`, R, PAGE_H - 4.4, { align: 'right' });
+    }
+
+    // Document Title + Status Badge Row
+    let curY = headerBandH + 6.4;
     doc.setFont('helvetica', 'bold');
-    if (mr.highlight) {
-      doc.setFontSize(8.4);
+    doc.setFontSize(10.5);
+    doc.setTextColor(BRAND_SLATE[0], BRAND_SLATE[1], BRAND_SLATE[2]);
+    doc.text(docType, L, curY);
+
+    const badgeLabel = isPaid ? 'PAID IN FULL' : `BALANCE Rs. ${formatAmountPdf(balance)}`;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.4);
+    const tagW = doc.getTextWidth(badgeLabel) + 8.5;
+    const tagX = R - tagW;
+    const tagY = curY - 3.9;
+    if (isPaid) {
+      doc.setFillColor(GREEN_TINT[0], GREEN_TINT[1], GREEN_TINT[2]);
+      doc.setDrawColor(BRAND_GREEN[0], BRAND_GREEN[1], BRAND_GREEN[2]);
       doc.setTextColor(BRAND_GREEN[0], BRAND_GREEN[1], BRAND_GREEN[2]);
     } else {
-      doc.setFontSize(7.6);
-      doc.setTextColor(BRAND_SLATE[0], BRAND_SLATE[1], BRAND_SLATE[2]);
+      doc.setFillColor(AMBER_TINT[0], AMBER_TINT[1], AMBER_TINT[2]);
+      doc.setDrawColor(AMBER_TEXT[0], AMBER_TEXT[1], AMBER_TEXT[2]);
+      doc.setTextColor(AMBER_TEXT[0], AMBER_TEXT[1], AMBER_TEXT[2]);
     }
-    doc.text(mr.value, R - 2.8, ty, { align: 'right', maxWidth: R - splitX - 20 });
-  });
+    doc.setLineWidth(0.26);
+    doc.roundedRect(tagX, tagY, tagW, 4.9, 1.1, 1.1, 'FD');
+    doc.text(badgeLabel, tagX + tagW / 2, tagY + 3.35, { align: 'center' });
 
-  // ---------- ITEMIZED TABLE ----------
-  y += infoCardH + 3.5;
-  doc.setFillColor(BRAND_SLATE[0], BRAND_SLATE[1], BRAND_SLATE[2]);
-  doc.rect(L, y, W, tableHeaderH, 'F');
+    // Customer & Invoice Metadata Card
+    curY += 3.2;
+    const splitX = L + 72;
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(BORDER_LIGHT[0], BORDER_LIGHT[1], BORDER_LIGHT[2]);
+    doc.setLineWidth(0.24);
+    doc.roundedRect(L, curY, W, infoCardH, 1.2, 1.2, 'FD');
 
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(6.9);
-  doc.setTextColor(255, 255, 255);
-  const thY = y + 4.55;
-  doc.text('#', (C_SL + C_ITEM) / 2, thY, { align: 'center' });
-  doc.text('ITEM / DESCRIPTION', C_ITEM + 2, thY);
-  doc.text('QTY', (C_QTY + C_RATE) / 2, thY, { align: 'center' });
-  doc.text('RATE', C_AMT - 2, thY, { align: 'right' });
-  doc.text('AMOUNT', C_END - 2, thY, { align: 'right' });
+    // Left panel subtle tint for Bill To
+    doc.setFillColor(SURFACE_TINT[0], SURFACE_TINT[1], SURFACE_TINT[2]);
+    doc.rect(L + 0.2, curY + 0.2, splitX - L - 0.2, infoCardH - 0.4, 'F');
+    doc.setDrawColor(BORDER_LIGHT[0], BORDER_LIGHT[1], BORDER_LIGHT[2]);
+    doc.line(splitX, curY, splitX, curY + infoCardH);
+    doc.roundedRect(L, curY, W, infoCardH, 1.2, 1.2, 'S');
 
-  y += tableHeaderH;
-  const tableBodyTop = y;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6);
+    doc.setTextColor(BRAND_GREEN[0], BRAND_GREEN[1], BRAND_GREEN[2]);
+    doc.text('BILL TO', L + 3.2, curY + 4.3);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(BRAND_SLATE[0], BRAND_SLATE[1], BRAND_SLATE[2]);
+    doc.text(partyName, L + 3.2, curY + 9.1, { maxWidth: splitX - L - 6.4 });
+
+    let py = curY + 13.3;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.3);
+    doc.setTextColor(TEXT_DARK[0], TEXT_DARK[1], TEXT_DARK[2]);
+    if (partyPhone) {
+      doc.text(`Phone: ${partyPhone}`, L + 3.2, py);
+      py += 3.6;
+    }
+    if (partyGstin) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.8);
+      doc.setTextColor(BRAND_SLATE[0], BRAND_SLATE[1], BRAND_SLATE[2]);
+      doc.text(`GSTIN: ${partyGstin}`, L + 3.2, Math.min(py, curY + infoCardH - 2));
+    }
+
+    const metaRows = [
+      { label: 'BILL NO.', value: invoiceNo, highlight: true },
+      { label: 'DATE', value: saleDateStr, highlight: false },
+      { label: 'PAYMENT', value: payMethod, highlight: false },
+    ];
+    const mRowH = infoCardH / 3;
+    metaRows.forEach((mr, idx) => {
+      const ry = curY + idx * mRowH;
+      if (idx > 0) {
+        doc.setDrawColor(BORDER_SUBTLE[0], BORDER_SUBTLE[1], BORDER_SUBTLE[2]);
+        doc.setLineWidth(0.18);
+        doc.line(splitX, ry, R, ry);
+      }
+      const ty = ry + mRowH / 2 + 1.1;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.4);
+      doc.setTextColor(TEXT_MUTED[0], TEXT_MUTED[1], TEXT_MUTED[2]);
+      doc.text(mr.label, splitX + 3.2, ty);
+
+      doc.setFont('helvetica', 'bold');
+      if (mr.highlight) {
+        doc.setFontSize(8.2);
+        doc.setTextColor(BRAND_GREEN[0], BRAND_GREEN[1], BRAND_GREEN[2]);
+      } else {
+        doc.setFontSize(7.4);
+        doc.setTextColor(BRAND_SLATE[0], BRAND_SLATE[1], BRAND_SLATE[2]);
+      }
+      doc.text(mr.value, R - 4, ty, { align: 'right', maxWidth: R - splitX - 21 });
+    });
+
+    return curY + infoCardH + 4.4;
+  };
+
+  const drawTableHeader = (startY: number): number => {
+    doc.setFillColor(BRAND_SLATE[0], BRAND_SLATE[1], BRAND_SLATE[2]);
+    doc.rect(L, startY, W, tableHeaderH, 'F');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.7);
+    doc.setTextColor(255, 255, 255);
+    const thY = startY + 4.85;
+    doc.text('#', (C_SL + C_ITEM) / 2, thY, { align: 'center' });
+    doc.text('ITEM / DESCRIPTION', C_ITEM + 2.2, thY);
+    doc.text('QTY', (C_QTY + C_RATE) / 2, thY, { align: 'center' });
+    doc.text('RATE (Rs.)', C_AMT - 3.2, thY, { align: 'right' });
+    doc.text('AMOUNT (Rs.)', C_END - 3.8, thY, { align: 'right' });
+    return startY + tableHeaderH;
+  };
+
+  let pageNum = 1;
+  let tableBodyTop = drawTableHeader(drawPageHeader(pageNum));
+  let y = tableBodyTop;
+  const pageContentBottom = PAGE_H - 12;
 
   measuredRows.forEach(({ row, titleLines, subLines, rowH }, idx) => {
+    if (useMultiPage && y + rowH > pageContentBottom) {
+      doc.setDrawColor(BORDER_LIGHT[0], BORDER_LIGHT[1], BORDER_LIGHT[2]);
+      doc.setLineWidth(0.24);
+      doc.rect(L, tableBodyTop, W, Math.max(0.5, y - tableBodyTop));
+      pageNum += 1;
+      doc.addPage([PAGE_W, PAGE_H], 'portrait');
+      tableBodyTop = drawTableHeader(drawPageHeader(pageNum));
+      y = tableBodyTop;
+    }
+
     if (idx % 2 === 1) {
       doc.setFillColor(SURFACE_TINT[0], SURFACE_TINT[1], SURFACE_TINT[2]);
       doc.rect(L, y, W, rowH, 'F');
@@ -571,130 +634,159 @@ export function createCompactHardwareBillDoc(
     doc.setLineWidth(0.18);
     doc.line(L, y + rowH, R, y + rowH);
 
-    const baseY = y + 4.3;
+    const baseY = y + 5;
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.3);
+    doc.setFontSize(7.4);
     doc.setTextColor(TEXT_MUTED[0], TEXT_MUTED[1], TEXT_MUTED[2]);
     doc.text(row.sl, (C_SL + C_ITEM) / 2, baseY, { align: 'center' });
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.1);
     doc.setTextColor(BRAND_SLATE[0], BRAND_SLATE[1], BRAND_SLATE[2]);
-    doc.text(titleLines, C_ITEM + 2, baseY);
+    doc.text(titleLines, C_ITEM + 2.2, baseY);
 
     if (subLines.length > 0) {
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(6.5);
       doc.setTextColor(TEXT_MUTED[0], TEXT_MUTED[1], TEXT_MUTED[2]);
-      doc.text(subLines, C_ITEM + 2, baseY + titleLines.length * 3.5);
+      doc.text(subLines, C_ITEM + 2.2, baseY + titleLines.length * 3.6);
     }
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.5);
+    doc.setFontSize(7.6);
     doc.setTextColor(TEXT_DARK[0], TEXT_DARK[1], TEXT_DARK[2]);
     doc.text(row.qty, (C_QTY + C_RATE) / 2, baseY, { align: 'center', maxWidth: C_RATE - C_QTY - 2 });
 
-    doc.text(row.rate, C_AMT - 2, baseY, { align: 'right' });
+    doc.text(row.rate, C_AMT - 3.2, baseY, { align: 'right' });
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
     doc.setTextColor(BRAND_SLATE[0], BRAND_SLATE[1], BRAND_SLATE[2]);
-    doc.text(formatAmountPdf(row.amount), C_END - 2, baseY, { align: 'right' });
+    doc.text(formatAmountPdf(row.amount), C_END - 3.8, baseY, { align: 'right' });
 
     y += rowH;
   });
 
   if (notesLines.length > 0) {
+    if (useMultiPage && y + notesH > pageContentBottom) {
+      doc.setDrawColor(BORDER_LIGHT[0], BORDER_LIGHT[1], BORDER_LIGHT[2]);
+      doc.setLineWidth(0.24);
+      doc.rect(L, tableBodyTop, W, Math.max(0.5, y - tableBodyTop));
+      pageNum += 1;
+      doc.addPage([PAGE_W, PAGE_H], 'portrait');
+      tableBodyTop = drawPageHeader(pageNum);
+      y = tableBodyTop;
+    }
     doc.setFillColor(SURFACE_TINT[0], SURFACE_TINT[1], SURFACE_TINT[2]);
     doc.rect(L, y, W, notesH, 'F');
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(6.7);
+    doc.setFontSize(6.8);
     doc.setTextColor(TEXT_MUTED[0], TEXT_MUTED[1], TEXT_MUTED[2]);
-    doc.text(notesLines, L + 2.5, y + 3.6);
+    doc.text(notesLines, L + 2.8, y + 3.8);
     y += notesH;
   }
 
   doc.setDrawColor(BORDER_LIGHT[0], BORDER_LIGHT[1], BORDER_LIGHT[2]);
-  doc.setLineWidth(0.24);
+  doc.setLineWidth(0.25);
   doc.rect(L, tableBodyTop, W, Math.max(0.5, y - tableBodyTop));
 
-  // ---------- SUMMARY SECTION (DIRECTLY BELOW TABLE — NO DEAD SPACE) ----------
-  y += 4;
-  const summaryTop = y;
-  const leftW = 68;
-  const rightX = L + leftW + 3.5;
-  const rightW = R - rightX; // 58.5
+  // If multi-page and remaining space can't hold summary + footer, move cleanly to final page
+  if (useMultiPage && y + summaryH + footerH + 14 > PAGE_H - 6) {
+    pageNum += 1;
+    doc.addPage([PAGE_W, PAGE_H], 'portrait');
+    y = drawPageHeader(pageNum);
+  }
 
-  // Left: Amount in Words
-  const wordsH = 11.5;
+  // ---------- SUMMARY BLOCK (IMMEDIATELY BELOW ITEMS TABLE) ----------
+  const summaryTop = y + 5;
+  const leftW = 64.5;
+  const rightX = L + leftW + 3.5;
+  const rightW = R - rightX; // 61
+
+  // Left Top: Amount in Words
+  const wordsH = 12.2;
   doc.setFillColor(SURFACE_TINT[0], SURFACE_TINT[1], SURFACE_TINT[2]);
   doc.setDrawColor(BORDER_LIGHT[0], BORDER_LIGHT[1], BORDER_LIGHT[2]);
-  doc.setLineWidth(0.2);
-  doc.roundedRect(L, summaryTop, leftW, wordsH, 1.1, 1.1, 'FD');
+  doc.setLineWidth(0.22);
+  doc.roundedRect(L, summaryTop, leftW, wordsH, 1, 1, 'FD');
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(5.8);
+  doc.setFontSize(5.9);
   doc.setTextColor(BRAND_GREEN[0], BRAND_GREEN[1], BRAND_GREEN[2]);
-  doc.text('AMOUNT IN WORDS', L + 2.4, summaryTop + 3.4);
+  doc.text('AMOUNT IN WORDS', L + 2.8, summaryTop + 3.8);
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7);
   doc.setTextColor(BRAND_SLATE[0], BRAND_SLATE[1], BRAND_SLATE[2]);
-  const wordsLines = doc.splitTextToSize(amountInWordsINR(grandTotal), leftW - 4.8).slice(0, 2);
-  doc.text(wordsLines, L + 2.4, summaryTop + 6.9);
+  const wordsLines = doc.splitTextToSize(amountInWordsINR(grandTotal), leftW - 5.6).slice(0, 2);
+  doc.text(wordsLines, L + 2.8, summaryTop + 7.6);
 
-  // Left Bottom: Payment / Bank details (when balance due, GST invoice, or UPI set)
-  if (showBankBox) {
-    const bankTop = summaryTop + wordsH + 2;
-    const bankH = Math.max(11, totalsH - wordsH - 2);
-    doc.setFillColor(255, 255, 255);
-    doc.setDrawColor(BORDER_LIGHT[0], BORDER_LIGHT[1], BORDER_LIGHT[2]);
-    doc.setLineWidth(0.2);
-    doc.roundedRect(L, bankTop, leftW, bankH, 1.1, 1.1, 'FD');
-
-    let by = bankTop + 3.5;
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(5.8);
-    doc.setTextColor(BRAND_GREEN[0], BRAND_GREEN[1], BRAND_GREEN[2]);
-    doc.text('PAYMENT DETAILS', L + 2.4, by);
-
-    by += 3.3;
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(6.6);
-    doc.setTextColor(BRAND_SLATE[0], BRAND_SLATE[1], BRAND_SLATE[2]);
-    if (settings.upiId) {
-      doc.text(`UPI: ${settings.upiId}`, L + 2.4, by, { maxWidth: leftW - 4.8 });
-      by += 3.1;
-    }
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(6.3);
-    doc.setTextColor(TEXT_DARK[0], TEXT_DARK[1], TEXT_DARK[2]);
-    doc.text(`${bankBranch.split(',')[0]} · A/c ${bankAccNo} · IFSC ${bankIfsc}`, L + 2.4, by, {
-      maxWidth: leftW - 4.8,
-    });
-  }
-
-  // Right: Totals Box
-  const totBoxH = Math.max(totalsH, showBankBox ? 24.5 : wordsH);
+  // Left Bottom: Payment / Bank Card
+  const totBoxH = Math.max(totalsH, leftMetaH);
+  const bankTop = summaryTop + wordsH + 2.2;
+  const bankH = Math.max(11.6, totBoxH - wordsH - 2.2);
   doc.setFillColor(255, 255, 255);
   doc.setDrawColor(BORDER_LIGHT[0], BORDER_LIGHT[1], BORDER_LIGHT[2]);
   doc.setLineWidth(0.22);
-  doc.roundedRect(rightX, summaryTop, rightW, totBoxH, 1.1, 1.1, 'FD');
+  doc.roundedRect(L, bankTop, leftW, bankH, 1, 1, 'FD');
+
+  let by = bankTop + 3.8;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(5.9);
+  doc.setTextColor(BRAND_GREEN[0], BRAND_GREEN[1], BRAND_GREEN[2]);
+  doc.text(isPaid ? 'PAYMENT RECEIVED' : 'BANK & PAYMENT DETAILS', L + 2.8, by);
+
+  by += 3.5;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(6.6);
+  doc.setTextColor(BRAND_SLATE[0], BRAND_SLATE[1], BRAND_SLATE[2]);
+  if (isPaid) {
+    doc.text(`Mode: ${payMethod}  ·  Settled in Full`, L + 2.8, by, { maxWidth: leftW - 5.6 });
+    by += 3.1;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6);
+    doc.setTextColor(TEXT_MUTED[0], TEXT_MUTED[1], TEXT_MUTED[2]);
+    doc.text(
+      settings.upiId
+        ? `UPI: ${settings.upiId}`
+        : `${bankBranch} · A/c ${bankAccNo} · IFSC ${bankIfsc}`,
+      L + 2.8,
+      by,
+      { maxWidth: leftW - 5.6 }
+    );
+  } else {
+    if (settings.upiId) {
+      doc.text(`UPI: ${settings.upiId}`, L + 2.8, by, { maxWidth: leftW - 5.6 });
+      by += 3.1;
+    }
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.1);
+    doc.setTextColor(TEXT_DARK[0], TEXT_DARK[1], TEXT_DARK[2]);
+    doc.text(`${bankBranch} · A/c ${bankAccNo} · IFSC ${bankIfsc}`, L + 2.8, by, {
+      maxWidth: leftW - 5.6,
+    });
+  }
+
+  // Right: Crisp Sharp-Cornered Executive Totals Card (prevents highlight bar corner bleed)
+  doc.setFillColor(255, 255, 255);
+  doc.setDrawColor(BORDER_LIGHT[0], BORDER_LIGHT[1], BORDER_LIGHT[2]);
+  doc.setLineWidth(0.24);
+  doc.rect(rightX, summaryTop, rightW, totBoxH, 'FD');
 
   const actualRowH = totBoxH / Math.max(1, totals.length);
   totals.forEach((tr, idx) => {
     const ry = summaryTop + idx * actualRowH;
-    const textY = ry + actualRowH / 2 + 1.05;
+    const textY = ry + actualRowH / 2 + 1.1;
 
     if (tr.highlight === 'grand') {
       doc.setFillColor(BRAND_SLATE[0], BRAND_SLATE[1], BRAND_SLATE[2]);
       doc.rect(rightX, ry, rightW, actualRowH, 'F');
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7.8);
+      doc.setFontSize(7.6);
       doc.setTextColor(255, 255, 255);
-      doc.text(tr.label, rightX + 2.4, textY);
-      doc.text(`Rs. ${formatAmountPdf(tr.amount, tr.showPlus)}`, R - 2.4, textY, { align: 'right' });
+      doc.text(tr.label, rightX + 3, textY);
+      doc.text(`Rs. ${formatAmountPdf(tr.amount, tr.showPlus)}`, R - 3.8, textY, { align: 'right' });
       return;
     }
 
@@ -710,10 +802,10 @@ export function createCompactHardwareBillDoc(
         doc.line(rightX, ry, R, ry);
       }
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7.4);
+      doc.setFontSize(7.2);
       doc.setTextColor(fg[0], fg[1], fg[2]);
-      doc.text(tr.label, rightX + 2.4, textY);
-      doc.text(zero ? 'PAID IN FULL' : `Rs. ${formatAmountPdf(tr.amount)}`, R - 2.4, textY, { align: 'right' });
+      doc.text(tr.label, rightX + 3, textY);
+      doc.text(zero ? 'PAID IN FULL' : `Rs. ${formatAmountPdf(tr.amount)}`, R - 3.8, textY, { align: 'right' });
       return;
     }
 
@@ -724,13 +816,13 @@ export function createCompactHardwareBillDoc(
     }
 
     doc.setFont('helvetica', tr.bold ? 'bold' : 'normal');
-    doc.setFontSize(7.2);
+    doc.setFontSize(7.1);
     doc.setTextColor(
       tr.highlight === 'paid' ? BRAND_GREEN[0] : TEXT_MUTED[0],
       tr.highlight === 'paid' ? BRAND_GREEN[1] : TEXT_MUTED[1],
       tr.highlight === 'paid' ? BRAND_GREEN[2] : TEXT_MUTED[2]
     );
-    doc.text(tr.label, rightX + 2.4, textY);
+    doc.text(tr.label, rightX + 3, textY);
 
     doc.setFont('helvetica', tr.bold || tr.highlight === 'paid' ? 'bold' : 'normal');
     doc.setTextColor(
@@ -738,71 +830,64 @@ export function createCompactHardwareBillDoc(
       tr.highlight === 'paid' ? BRAND_GREEN[1] : BRAND_SLATE[1],
       tr.highlight === 'paid' ? BRAND_GREEN[2] : BRAND_SLATE[2]
     );
-    doc.text(`Rs. ${formatAmountPdf(tr.amount, tr.showPlus)}`, R - 2.4, textY, { align: 'right' });
+    doc.text(`Rs. ${formatAmountPdf(tr.amount, tr.showPlus)}`, R - 3.8, textY, { align: 'right' });
   });
 
   doc.setDrawColor(BORDER_LIGHT[0], BORDER_LIGHT[1], BORDER_LIGHT[2]);
-  doc.setLineWidth(0.22);
-  doc.roundedRect(rightX, summaryTop, rightW, totBoxH, 1.1, 1.1, 'S');
-
-  // ---------- COMPACT EXECUTIVE FOOTER & P6 SEAL ----------
-  const footTop = Math.max(summaryTop + totBoxH + 4.5, PAGE_H - 25.5);
-  doc.setDrawColor(BORDER_LIGHT[0], BORDER_LIGHT[1], BORDER_LIGHT[2]);
   doc.setLineWidth(0.24);
+  doc.rect(rightX, summaryTop, rightW, totBoxH, 'S');
+
+  // ---------- EXECUTIVE FOOTER & OFFICIAL P6 SEAL ----------
+  const footTop = Math.max(summaryTop + totBoxH + 6, PAGE_H - 28.5);
+  doc.setDrawColor(BORDER_LIGHT[0], BORDER_LIGHT[1], BORDER_LIGHT[2]);
+  doc.setLineWidth(0.25);
   doc.line(L, footTop, R, footTop);
 
   // Left: Concise terms
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(6.2);
   doc.setTextColor(BRAND_SLATE[0], BRAND_SLATE[1], BRAND_SLATE[2]);
-  doc.text('TERMS', L, footTop + 4);
+  doc.text('TERMS & CONDITIONS', L, footTop + 4.4);
 
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(6);
-  doc.setTextColor(TEXT_MUTED[0], TEXT_MUTED[1], TEXT_MUTED[2]);
-  doc.text('• Goods once sold will not be exchanged without prior approval.', L, footTop + 7.4);
-  doc.text('• Please verify quantities at delivery. Subject to Bengaluru jurisdiction.', L, footTop + 10.4);
-  doc.text('• This is a computer-generated bill from Unique Aluminium & Interiors.', L, footTop + 13.4);
-
-  // Right: Compact Official P6 Seal & Signatory
-  const sealW = 46;
-  const sealH = 12.2;
-  const sealX = R - sealW;
-  const sealY = footTop + 2.4;
-
-  doc.setFillColor(SURFACE_TINT[0], SURFACE_TINT[1], SURFACE_TINT[2]);
-  doc.setDrawColor(BORDER_LIGHT[0], BORDER_LIGHT[1], BORDER_LIGHT[2]);
-  doc.setLineWidth(0.2);
-  doc.roundedRect(sealX, sealY, sealW, sealH, 1, 1, 'FD');
-
-  drawUniqueP6Seal(doc, sealX + 2.2, sealY + 1.8, 8.8);
-
-  const stX = sealX + 13;
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.8);
-  doc.setTextColor(BRAND_SLATE[0], BRAND_SLATE[1], BRAND_SLATE[2]);
-  doc.text(brandPrefix, stX, sealY + 4.9);
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(4.8);
-  doc.setTextColor(BRAND_GREEN[0], BRAND_GREEN[1], BRAND_GREEN[2]);
-  doc.text(brandSuffix, stX, sealY + 7.6);
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(4.4);
-  doc.setTextColor(TEXT_MUTED[0], TEXT_MUTED[1], TEXT_MUTED[2]);
-  doc.text('AUTHORISED SIGNATORY', stX, sealY + 10.5);
-
-  // Bottom thank-you micro-strip
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(5.8);
   doc.setTextColor(TEXT_MUTED[0], TEXT_MUTED[1], TEXT_MUTED[2]);
-  doc.text(
-    `Thank you for your business · ${brandPrefix} ${brandSuffix} · ${phone} · ${email}`,
-    PAGE_W / 2,
-    PAGE_H - 4.2,
-    { align: 'center' }
-  );
+  doc.text('1. Goods once sold will not be exchanged without prior approval.', L, footTop + 8);
+  doc.text('2. Please verify quantities at delivery. Bengaluru jurisdiction only.', L, footTop + 11.1);
+  doc.text('3. Computer-generated official bill · Unique Aluminium & Interiors.', L, footTop + 14.2);
+
+  // Right: Official P6 Framed Seal Card
+  const sealW = 48;
+  const sealH = 13.5;
+  const sealX = R - sealW;
+  const sealY = footTop + 2.8;
+
+  doc.setFillColor(SURFACE_TINT[0], SURFACE_TINT[1], SURFACE_TINT[2]);
+  doc.setDrawColor(BORDER_LIGHT[0], BORDER_LIGHT[1], BORDER_LIGHT[2]);
+  doc.setLineWidth(0.22);
+  doc.roundedRect(sealX, sealY, sealW, sealH, 1.1, 1.1, 'FD');
+
+  drawUniqueP6Seal(doc, sealX + 2.4, sealY + 2, 9.5);
+
+  const stX = sealX + 14;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.2);
+  doc.setTextColor(BRAND_SLATE[0], BRAND_SLATE[1], BRAND_SLATE[2]);
+  doc.text(brandPrefix, stX, sealY + 5.2);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(4.9);
+  doc.setTextColor(BRAND_GREEN[0], BRAND_GREEN[1], BRAND_GREEN[2]);
+  doc.text(brandSuffix, stX, sealY + 8.1);
+
+  doc.setDrawColor(BORDER_LIGHT[0], BORDER_LIGHT[1], BORDER_LIGHT[2]);
+  doc.setLineWidth(0.2);
+  doc.line(stX, sealY + 9.2, sealX + sealW - 2.4, sealY + 9.2);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(4.5);
+  doc.setTextColor(TEXT_MUTED[0], TEXT_MUTED[1], TEXT_MUTED[2]);
+  doc.text('AUTHORISED SIGNATORY', stX, sealY + 11.8);
 
   return doc;
 }

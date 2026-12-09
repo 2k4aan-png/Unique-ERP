@@ -500,7 +500,6 @@ function renderFormalUniqueBillPdf(
   const totalRowH = 6.4;
   const totalsBlockH = Math.max(41, spec.totals.length * totalRowH + 2);
   const footerBlockH = 35;
-  const totalsStartTargetY = B - footerBlockH - totalsBlockH;
 
   let pageCount = 1;
   let tableTopY = drawTableHeader(drawPageChrome(pageCount));
@@ -619,15 +618,18 @@ function renderFormalUniqueBillPdf(
   doc.rect(L, tableTopY, W, Math.max(0.5, cursorY - tableTopY));
 
   // If particulars spilled past where totals + footer need to sit, move totals + footer to a clean final page
-  if (cursorY > totalsStartTargetY - 4) {
+  let totTop: number;
+  if (cursorY + 6 + totalsBlockH + footerBlockH + 4 > B) {
     pageCount += 1;
     doc.addPage();
-    drawPageChrome(pageCount);
+    const freshY = drawPageChrome(pageCount);
+    totTop = freshY + 2;
+  } else {
+    totTop = cursorY + 6;
   }
 
   // ---------- TOTALS & BANK DETAILS SECTION ----------
-  const totTop = totalsStartTargetY;
-  const totBot = B - footerBlockH - 3;
+  const totBot = totTop + totalsBlockH;
   const leftColW = 108;
   const rightColX = L + leftColW + 4;
   const rightColW = R - rightColX; // 74
@@ -763,7 +765,8 @@ function renderFormalUniqueBillPdf(
   doc.roundedRect(rightColX, totTop, rightColW, totBoxH, 1.2, 1.2, 'S');
 
   // ---------- FOOTER: TERMS & OFFICIAL P6 ACCEPTANCE STAMP (ASSET #08) ----------
-  const footTop = B - footerBlockH;
+  const footTop = Math.min(B - footerBlockH, totBot + 6);
+  const sigBottom = footTop + footerBlockH;
   doc.setDrawColor(BORDER_LIGHT[0], BORDER_LIGHT[1], BORDER_LIGHT[2]);
   doc.setLineWidth(0.3);
   doc.line(L, footTop, R, footTop);
@@ -828,14 +831,14 @@ function renderFormalUniqueBillPdf(
   // Signature lines at bottom of footer
   doc.setDrawColor(BORDER_LIGHT[0], BORDER_LIGHT[1], BORDER_LIGHT[2]);
   doc.setLineWidth(0.25);
-  doc.line(L, B - 4.8, L + 44, B - 4.8);
-  doc.line(R - 44, B - 4.8, R, B - 4.8);
+  doc.line(L, sigBottom - 4.8, L + 44, sigBottom - 4.8);
+  doc.line(R - 44, sigBottom - 4.8, R, sigBottom - 4.8);
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.5);
   doc.setTextColor(TEXT_DARK[0], TEXT_DARK[1], TEXT_DARK[2]);
-  doc.text('Customer Signature', L, B - 1.2);
-  doc.text('Authorised Signatory', R, B - 1.2, { align: 'right' });
+  doc.text('Customer Signature', L, sigBottom - 1.2);
+  doc.text('Authorised Signatory', R, sigBottom - 1.2, { align: 'right' });
 
   const safeName = spec.fileName.endsWith('.pdf') ? spec.fileName : `${spec.fileName}.pdf`;
   if (mode === 'file') {

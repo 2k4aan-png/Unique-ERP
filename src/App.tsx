@@ -4,8 +4,7 @@ import {
   FolderKanban,
   ShoppingCart,
   Tag,
-  Users,
-  CalendarClock,
+  CalendarCheck,
   Wallet,
   Truck,
   BarChart3,
@@ -14,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest } from './lib/api';
+import { isPrivatePreviewOrigin } from './lib/whatsapp';
 import { AuthUser, BusinessSettings, DEFAULT_BUSINESS_SETTINGS } from '../shared/types';
 import { DashboardModule } from './modules/DashboardModule';
 import { UniqueBrandLockup, UniqueBrandMark } from './components/BrandLogo';
@@ -27,11 +27,8 @@ const HardwareSalesModule = lazy(() =>
 const RatesModule = lazy(() =>
   import('./modules/RatesModule').then((m) => ({ default: m.RatesModule }))
 );
-const EmployeesModule = lazy(() =>
-  import('./modules/EmployeesModule').then((m) => ({ default: m.EmployeesModule }))
-);
-const AttendancePayrollModule = lazy(() =>
-  import('./modules/AttendancePayrollModule').then((m) => ({ default: m.AttendancePayrollModule }))
+const AttendanceModule = lazy(() =>
+  import('./modules/AttendanceModule').then((m) => ({ default: m.AttendanceModule }))
 );
 const IncomeExpensesModule = lazy(() =>
   import('./modules/IncomeExpensesModule').then((m) => ({ default: m.IncomeExpensesModule }))
@@ -51,8 +48,7 @@ type NavId =
   | 'clients-projects'
   | 'hardware-sales'
   | 'rates'
-  | 'employees'
-  | 'attendance-payroll'
+  | 'attendance'
   | 'income-expenses'
   | 'suppliers-purchases'
   | 'reports'
@@ -63,8 +59,7 @@ const NAV_ITEMS: Array<{ id: NavId; label: string; icon: React.ComponentType<{ c
   { id: 'clients-projects', label: 'Clients & Projects', icon: FolderKanban },
   { id: 'hardware-sales', label: 'Hardware Sales', icon: ShoppingCart },
   { id: 'rates', label: 'Rates', icon: Tag },
-  { id: 'employees', label: 'Employees', icon: Users },
-  { id: 'attendance-payroll', label: 'Attendance & Payroll', icon: CalendarClock },
+  { id: 'attendance', label: 'Attendance', icon: CalendarCheck },
   { id: 'income-expenses', label: 'Income & Expenses', icon: Wallet },
   { id: 'suppliers-purchases', label: 'Suppliers & Purchases', icon: Truck },
   { id: 'reports', label: 'Reports', icon: BarChart3 },
@@ -108,11 +103,31 @@ export default function App() {
       const res = await apiRequest<{
         settings: BusinessSettings;
       }>('/api/settings');
-      setSettings(res.settings);
+      let nextSettings = res.settings;
+
+      // Auto-learn the live public website domain (e.g. Vercel) so even bills generated
+      // inside AI Studio preview link to the public no-login PDF download URL.
+      if (
+        typeof window !== 'undefined' &&
+        window.location?.origin &&
+        !isPrivatePreviewOrigin(window.location.origin) &&
+        !nextSettings.publicAppUrl
+      ) {
+        const publicOrigin = window.location.origin.replace(/\/+$/, '');
+        nextSettings = { ...nextSettings, publicAppUrl: publicOrigin };
+        if (user.role === 'OWNER') {
+          apiRequest<{ settings: BusinessSettings }>('/api/settings', {
+            method: 'PUT',
+            body: { publicAppUrl: publicOrigin },
+          }).catch(() => {});
+        }
+      }
+
+      setSettings(nextSettings);
     } catch {
       // ignore if initial settings fail
     }
-  }, []);
+  }, [user.role]);
 
   useEffect(() => {
     loadSettings();
@@ -260,18 +275,17 @@ export default function App() {
               )}
 
               {activeNav === 'hardware-sales' && (
-                <HardwareSalesModule user={user} settings={settings} onNotify={notify} />
+                <HardwareSalesModule
+                  user={user}
+                  settings={settings}
+                  onSettingsUpdated={setSettings}
+                  onNotify={notify}
+                />
               )}
 
               {activeNav === 'rates' && <RatesModule onNotify={notify} />}
 
-              {activeNav === 'employees' && (
-                <EmployeesModule user={user} settings={settings} onNotify={notify} />
-              )}
-
-              {activeNav === 'attendance-payroll' && (
-                <AttendancePayrollModule user={user} settings={settings} onNotify={notify} />
-              )}
+              {activeNav === 'attendance' && <AttendanceModule onNotify={notify} />}
 
               {activeNav === 'income-expenses' && (
                 <IncomeExpensesModule

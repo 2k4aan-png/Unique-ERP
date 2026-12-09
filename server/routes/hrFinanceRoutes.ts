@@ -298,12 +298,12 @@ hrFinanceRouter.post('/supplier-payments', async (req: AuthedRequest, res) => {
 // ---------- EMPLOYEES, ATTENDANCE, PIECEWORK, ADVANCES & PAYROLL ----------
 const employeeSchema = z.object({
   name: z.string().trim().min(1, 'Employee name is required'),
-  mobile: z.string().trim().min(5, 'Mobile is required'),
+  mobile: z.string().trim().optional().default(''),
   address: z.string().trim().optional().default(''),
   joining_date: z.string().trim().optional(),
-  work_type: z.string().trim().min(1, 'Work type is required'),
-  payment_type: z.enum(['Fixed Salary', 'Daily Wages', 'Piecework']),
-  assigned_rate: z.coerce.number().min(0),
+  work_type: z.string().trim().optional().default('Staff'),
+  payment_type: z.enum(['Fixed Salary', 'Daily Wages', 'Piecework']).optional().default('Daily Wages'),
+  assigned_rate: z.coerce.number().min(0).optional().default(0),
   payroll_frequency: z.enum(['Daily', 'Weekly', 'Monthly', 'Custom']).optional().default('Monthly'),
   notes: z.string().trim().optional().default(''),
 });
@@ -1361,6 +1361,37 @@ hrFinanceRouter.get('/dashboard', async (req, res) => {
 });
 
 // ---------- SETTINGS, USERS, GOOGLE SHEETS SETUP & AUDIT LOG ----------
+function resolvePublicEnvOrigin(): string {
+  const candidates = [
+    process.env.PUBLIC_APP_URL,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL
+      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+      : '',
+    process.env.URL,
+  ];
+  for (const raw of candidates) {
+    const trimmed = String(raw || '').trim().replace(/\/+$/, '');
+    if (!trimmed) continue;
+    try {
+      const parsed = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
+      const host = parsed.hostname.toLowerCase();
+      if (
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host === '0.0.0.0' ||
+        /^ais-(dev|pre)-/.test(host) ||
+        host.endsWith('aistudio.google.com')
+      ) {
+        continue;
+      }
+      return parsed.origin;
+    } catch {
+      continue;
+    }
+  }
+  return '';
+}
+
 hrFinanceRouter.get('/settings', async (_req, res) => {
   try {
     const [settings, dbStatus, sequences] = await Promise.all([
@@ -1368,7 +1399,15 @@ hrFinanceRouter.get('/settings', async (_req, res) => {
       db.getStatus(false),
       db.getAll('Sequence_Counters'),
     ]);
-    res.json({ settings, dbStatus, sequences });
+    const effectivePublicUrl = (settings.publicAppUrl || '').trim() || resolvePublicEnvOrigin();
+    res.json({
+      settings: {
+        ...settings,
+        publicAppUrl: effectivePublicUrl,
+      },
+      dbStatus,
+      sequences,
+    });
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
   }

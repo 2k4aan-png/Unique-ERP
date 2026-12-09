@@ -39,25 +39,87 @@ function resolveBrandPhone(rawPhone?: string): string {
 }
 
 /**
- * Builds the customer's direct, zero-login signed PDF bill link hosted on this app's server.
+ * Returns true if the URL belongs to an internal preview or local dev host
+ * (e.g. AI Studio Cloud Run preview URLs that force a Google/AI Studio sign-in popup).
+ */
+export function isPrivatePreviewOrigin(rawUrl: string | null | undefined): boolean {
+  const s = String(rawUrl || '').trim();
+  if (!s) return true;
+  try {
+    const parsed = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      /^ais-(dev|pre)-/.test(host) ||
+      host === 'aistudio.google.com' ||
+      host.endsWith('.aistudio.google.com')
+    );
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Normalizes a user-entered website URL to its clean origin (e.g. https://unique-erp.vercel.app).
+ * Returns '' if invalid.
+ */
+export function normalizePublicAppUrl(rawUrl: string | null | undefined): string {
+  const s = String(rawUrl || '').trim();
+  if (!s) return '';
+  try {
+    const parsed = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return parsed.origin.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Resolves the safe, public, zero-login origin to use for customer PDF bill downloads.
+ * Never returns an AI Studio preview URL (`ais-dev-*.run.app` / `ais-pre-*.run.app`).
+ */
+export function resolveCustomerBillOrigin(
+  settings?: Partial<BusinessSettings> | null,
+  originOverride?: string
+): string {
+  const candidates = [
+    originOverride,
+    settings?.publicAppUrl,
+    typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '',
+  ];
+  for (const candidate of candidates) {
+    const clean = normalizePublicAppUrl(candidate);
+    if (clean && !isPrivatePreviewOrigin(clean)) {
+      return clean;
+    }
+  }
+  return '';
+}
+
+/**
+ * Builds the customer's direct, zero-login signed PDF download link hosted on the public app server.
+ * Returns '' if only a private AI Studio preview origin is available so customers never see an AI Studio popup.
  */
 export function buildPublicBillPdfUrl(
   sale: Record<string, unknown>,
+  settings?: Partial<BusinessSettings> | null,
   originOverride?: string
 ): string {
   const invoiceNo = String(sale.invoice_no || '').trim();
   const token = String(sale.public_pdf_token || '').trim();
   if (!invoiceNo || !token) return '';
-  const origin =
-    originOverride ||
-    (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '');
+  const origin = resolveCustomerBillOrigin(settings, originOverride);
   if (!origin) return '';
-  return `${origin.replace(/\/$/, '')}/api/public/bill/${encodeURIComponent(invoiceNo)}?k=${encodeURIComponent(token)}`;
+  const safeRef = invoiceNo.replace(/\.pdf$/i, '');
+  return `${origin}/api/public/bill/${encodeURIComponent(safeRef)}.pdf?k=${encodeURIComponent(token)}`;
 }
 
 /**
  * Generates a short, crisp, enterprise-grade WhatsApp bill message (like major retail brands)
- * complete with a direct clickable PDF bill link.
+ * complete with a direct clickable PDF download link when a public live domain is configured.
  */
 export function buildHardwareBillWhatsAppText(
   sale: Record<string, unknown> & { items?: Array<Record<string, string>> },
@@ -82,7 +144,7 @@ export function buildHardwareBillWhatsAppText(
   const paid = Number(sale.paid_amount || 0);
   const due = Math.max(0, Number(sale.outstanding_amount ?? grandTotal - paid));
   const phone = resolveBrandPhone(settings.phone);
-  const resolvedPdfUrl = pdfUrl ?? buildPublicBillPdfUrl(sale);
+  const resolvedPdfUrl = pdfUrl !== undefined ? pdfUrl : buildPublicBillPdfUrl(sale, settings);
 
   const lines: string[] = [
     `Dear ${greetingName},`,

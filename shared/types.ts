@@ -332,6 +332,7 @@ export interface BusinessSettings {
   standardMonthlyDays: number;
   projectStages: ProjectStageConfig[];
   spreadsheetIdOverride: string;
+  publicAppUrl: string;
 }
 
 export const DEFAULT_BUSINESS_SETTINGS: BusinessSettings = {
@@ -370,6 +371,7 @@ export const DEFAULT_BUSINESS_SETTINGS: BusinessSettings = {
   standardMonthlyDays: 26,
   projectStages: DEFAULT_PROJECT_STAGES,
   spreadsheetIdOverride: '',
+  publicAppUrl: '',
 };
 
 export type MeasurementUnit = 'mm' | 'in' | 'ft' | 'ft_in';

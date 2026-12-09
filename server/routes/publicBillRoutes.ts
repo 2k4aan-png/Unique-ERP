@@ -73,9 +73,16 @@ publicBillRouter.get('/bill/:ref', async (req, res) => {
     const doc = createCompactHardwareBillDoc({ ...sale, items }, settings);
     const pdfBuffer = Buffer.from(doc.output('arraybuffer'));
     const fileName = getCompactHardwareBillFileName(sale);
+    const inlineView = String(req.query.view || '') === '1';
 
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `inline; filename="${fileName}"`);
+    res.setHeader(
+      'Content-Disposition',
+      `${inlineView ? 'inline' : 'attachment'}; filename="${fileName}"`
+    );
+    res.setHeader('Content-Length', String(pdfBuffer.length));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cache-Control', 'private, max-age=60');
     res.send(pdfBuffer);
   } catch (err) {

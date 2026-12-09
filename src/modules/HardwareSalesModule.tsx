@@ -17,7 +17,11 @@ import { apiRequest } from '../lib/api';
 import { buildHardwareInvoicePdfFile, downloadHardwareInvoicePdf } from '../lib/pdf';
 import {
   buildHardwareBillWhatsAppText,
+  buildPublicBillPdfUrl,
   buildWhatsAppUrl,
+  isPrivatePreviewOrigin,
+  normalizePublicAppUrl,
+  resolveCustomerBillOrigin,
   sharePdfFile,
 } from '../lib/whatsapp';
 import { AuthUser, BusinessSettings, formatDateDDMMYYYY, formatINR, todayISO } from '../../shared/types';
@@ -36,6 +40,7 @@ import {
 interface HardwareSalesModuleProps {
   user: AuthUser;
   settings: BusinessSettings;
+  onSettingsUpdated?: (next: BusinessSettings) => void;
   onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
 
@@ -65,7 +70,7 @@ type SaleRecord = Record<string, unknown> & { items?: Array<Record<string, strin
 
 const QUICK_UNITS = ['Pieces', 'Sq.Ft', 'Roll', 'Meter', 'Pair', 'Kg', 'Sets', 'Running Feet', 'Boxes'];
 
-export function HardwareSalesModule({ settings, onNotify }: HardwareSalesModuleProps) {
+export function HardwareSalesModule({ user, settings, onSettingsUpdated, onNotify }: HardwareSalesModuleProps) {
   const [tab, setTab] = useState<'billing' | 'history'>('billing');
   const [savedRates, setSavedRates] = useState<SavedRateOption[]>([]);
   const [customers, setCustomers] = useState<Array<Record<string, string>>>([]);
@@ -100,6 +105,8 @@ export function HardwareSalesModule({ settings, onNotify }: HardwareSalesModuleP
   const [waPhone, setWaPhone] = useState('');
   const [waMessage, setWaMessage] = useState('');
   const [waCopied, setWaCopied] = useState(false);
+  const [liveUrlDraft, setLiveUrlDraft] = useState('');
+  const [savingLiveUrl, setSavingLiveUrl] = useState(false);
 
   // Payment modal for credit/partial hardware invoices
   const [paySale, setPaySale] = useState<Record<string, unknown> | null>(null);
@@ -161,11 +168,53 @@ export function HardwareSalesModule({ settings, onNotify }: HardwareSalesModuleP
     loadData();
   }, []);
 
+  const activePublicBillOrigin = useMemo(
+    () => resolveCustomerBillOrigin(settings),
+    [settings]
+  );
+
   const openWhatsAppModal = (sale: SaleRecord) => {
     setWhatsappSale(sale);
     setWaPhone(String(sale.customer_phone || ''));
     setWaMessage(buildHardwareBillWhatsAppText(sale, settings));
+    setLiveUrlDraft(settings.publicAppUrl || '');
     setWaCopied(false);
+  };
+
+  const handleSavePublicBillUrl = async () => {
+    const clean = normalizePublicAppUrl(liveUrlDraft);
+    if (!clean) {
+      onNotify('Enter a valid website URL (for example: https://your-app.vercel.app).', 'error');
+      return;
+    }
+    if (isPrivatePreviewOrigin(clean)) {
+      onNotify('Do not paste the AI Studio preview link — paste your live public Vercel / website URL.', 'error');
+      return;
+    }
+    setSavingLiveUrl(true);
+    try {
+      const nextSettings: BusinessSettings = { ...settings, publicAppUrl: clean };
+      if (user.role === 'OWNER') {
+        const res = await apiRequest<{ settings: BusinessSettings }>('/api/settings', {
+          method: 'PUT',
+          body: { publicAppUrl: clean },
+        });
+        onSettingsUpdated?.(res.settings);
+        if (whatsappSale) {
+          setWaMessage(buildHardwareBillWhatsAppText(whatsappSale, res.settings));
+        }
+      } else {
+        onSettingsUpdated?.(nextSettings);
+        if (whatsappSale) {
+          setWaMessage(buildHardwareBillWhatsAppText(whatsappSale, nextSettings));
+        }
+      }
+      onNotify('Live download link enabled — customers can now download the PDF with no AI Studio popup.');
+    } catch (err) {
+      onNotify((err as Error).message, 'error');
+    } finally {
+      setSavingLiveUrl(false);
+    }
   };
 
   const filteredRates = useMemo(() => {
@@ -1120,6 +1169,51 @@ export function HardwareSalesModule({ settings, onNotify }: HardwareSalesModuleP
       >
         {whatsappSale && (
           <div className="space-y-3.5">
+            {!activePublicBillOrigin ? (
+              <div className="rounded-lg border border-amber-200 bg-amber-50/90 p-3 space-y-2">
+                <p className="text-xs font-semibold text-amber-950">
+                  AI Studio preview links are blocked so customers never see an AI Studio sign-in popup
+                </p>
+                <p className="text-[11px] text-amber-900 leading-relaxed">
+                  Paste your live public website URL (e.g. your Vercel link) once below to include a direct 1-tap PDF download link in WhatsApp — or tap <strong>Attach PDF File</strong> below to send the PDF directly.
+                </p>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <Input
+                    value={liveUrlDraft}
+                    onChange={(e) => setLiveUrlDraft(e.target.value)}
+                    placeholder="https://your-app.vercel.app"
+                    className="bg-white text-xs min-h-[36px] py-1.5"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={handleSavePublicBillUrl}
+                    disabled={savingLiveUrl || !liveUrlDraft.trim()}
+                    className="shrink-0"
+                  >
+                    {savingLiveUrl ? 'Saving...' : 'Save Live URL'}
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] text-emerald-900 flex items-center justify-between gap-2">
+                <span>
+                  Direct no-login PDF download link ready via{' '}
+                  <strong className="font-num">{activePublicBillOrigin.replace(/^https?:\/\//, '')}</strong>
+                </span>
+                {Boolean(buildPublicBillPdfUrl(whatsappSale, settings)) && (
+                  <a
+                    href={buildPublicBillPdfUrl(whatsappSale, settings)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold underline text-[#15803D] shrink-0"
+                  >
+                    Test Download
+                  </a>
+                )}
+              </div>
+            )}
+
             <div>
               <FieldLabel>Customer WhatsApp Number (10-digit Indian number auto-adds +91)</FieldLabel>
               <Input
@@ -1166,7 +1260,7 @@ export function HardwareSalesModule({ settings, onNotify }: HardwareSalesModuleP
                   }}
                 >
                   <Download className="w-3.5 h-3.5" />
-                  Preview / PDF
+                  Download PDF
                 </Button>
                 <Button type="button" variant="secondary" className="w-full" onClick={handleCopyWhatsAppText}>
                   {waCopied ? <Check className="w-3.5 h-3.5 text-[#15803D]" /> : <Copy className="w-3.5 h-3.5" />}
@@ -1174,7 +1268,9 @@ export function HardwareSalesModule({ settings, onNotify }: HardwareSalesModuleP
                 </Button>
               </div>
               <p className="text-[11px] text-slate-500">
-                The message above already includes a clickable <strong>Download Bill (PDF)</strong> link so your customer can open the PDF straight from WhatsApp. On mobile, tap <strong>Attach PDF File</strong> if you prefer sending the raw file attachment.
+                {activePublicBillOrigin
+                  ? 'Tapping the Download Bill (PDF) link in WhatsApp downloads the PDF directly to the customer’s phone with no login required.'
+                  : 'Tap Attach PDF File on mobile (or Download PDF on desktop) to send the actual PDF file directly in WhatsApp.'}
               </p>
             </div>
           </div>

@@ -415,6 +415,19 @@ export function SettingsModule({
               />
             </div>
             <div className="md:col-span-2">
+              <FieldLabel>Live Website URL (for Customer WhatsApp PDF Downloads)</FieldLabel>
+              <Input
+                type="url"
+                placeholder="https://your-app.vercel.app"
+                value={draft.publicAppUrl || ''}
+                disabled={!isOwner}
+                onChange={(e) => setDraft({ ...draft, publicAppUrl: e.target.value })}
+              />
+              <p className="text-[11px] text-slate-500 mt-1">
+                Used for customer PDF bill download links in WhatsApp so customers download bills directly without seeing an AI Studio sign-in popup.
+              </p>
+            </div>
+            <div className="md:col-span-2">
               <FieldLabel>Business Address</FieldLabel>
               <Textarea
                 rows={2}

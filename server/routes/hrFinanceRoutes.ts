@@ -1817,6 +1817,95 @@ hrFinanceRouter.delete('/income/:id', async (req: AuthedRequest, res) => {
       const cur = await db.getById('Income_Entries', req.params.id);
       if (!cur) throw new Error('Income entry not found');
       await db.deleteById('Income_Entries', cur.id);
+
+      const now = new Date().toISOString();
+
+      // Cascade deletion if this income entry came from a linked Customer Payment
+      if (cur.source_type === 'CUSTOMER_PAYMENT' && cur.source_id) {
+        const pay = await db.getById('Customer_Payments', cur.source_id);
+        if (pay) {
+          await db.deleteById('Customer_Payments', pay.id);
+
+          if (pay.source_type === 'HARDWARE_SALE' && pay.hardware_sale_id) {
+            const sale = await db.getById('Hardware_Sales', pay.hardware_sale_id);
+            if (sale) {
+              const allPayments = await db.getAll('Customer_Payments');
+              const remainingPays = allPayments.filter(
+                (p) => p.hardware_sale_id === sale.id && p.status !== 'REVERSED'
+              );
+              const grandTotal = Number(sale.grand_total || 0);
+              const deletedAmt = Number(pay.amount || 0);
+              const isFullInitialCashSale =
+                remainingPays.length === 0 &&
+                (pay.idempotency_key === `hs_init_${sale.id}` || deletedAmt >= grandTotal - 0.01);
+
+              if (isFullInitialCashSale) {
+                const allSaleItems = await db.getAll('Hardware_Sale_Items');
+                const items = allSaleItems.filter((i) => i.sale_id === sale.id);
+                if (sale.status !== 'CANCELLED') {
+                  for (const item of items) {
+                    const qty = Number(item.qty || 0);
+                    if (qty > 0 && item.inventory_id) {
+                      const inv = await db.getById('Inventory_Master', item.inventory_id);
+                      if (inv) {
+                        const nextStock = Number((Number(inv.available_stock || 0) + qty).toFixed(4));
+                        await db.updateById('Inventory_Master', inv.id, {
+                          available_stock: String(nextStock),
+                          updated_at: now,
+                        });
+                      }
+                    }
+                  }
+                }
+                for (const item of items) {
+                  await db.deleteById('Hardware_Sale_Items', item.id);
+                }
+                await db.deleteById('Hardware_Sales', sale.id);
+              } else {
+                const nextPaid = remainingPays.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+                const nextOutstanding = Math.max(0, Number((grandTotal - nextPaid).toFixed(2)));
+                const nextPaymentStatus =
+                  nextOutstanding <= 0.01
+                    ? 'Fully Paid'
+                    : nextPaid > 0.01
+                    ? 'Partially Paid'
+                    : 'Credit Sale';
+                await db.updateById('Hardware_Sales', sale.id, {
+                  paid_amount: nextPaid.toFixed(2),
+                  outstanding_amount: nextOutstanding.toFixed(2),
+                  payment_status: nextPaymentStatus,
+                  updated_at: now,
+                });
+              }
+            }
+          } else if (pay.source_type === 'WINDOW_PROJECT' && pay.project_id) {
+            const proj = await db.getById('Projects', pay.project_id);
+            if (proj) {
+              const allPayments = await db.getAll('Customer_Payments');
+              const remainingPaid = allPayments
+                .filter((p) => p.project_id === proj.id && p.status !== 'REVERSED')
+                .reduce((s, p) => s + (Number(p.amount) || 0), 0);
+              const billed = Number(proj.final_billed_amount || 0);
+              const nextDue = Math.max(0, Number((billed - remainingPaid).toFixed(2)));
+              await db.updateById('Projects', proj.id, {
+                collected_amount: remainingPaid.toFixed(2),
+                outstanding_amount: nextDue.toFixed(2),
+                updated_at: now,
+              });
+            }
+          }
+        }
+      }
+
+      await db.writeAudit({
+        actorId: req.user!.id,
+        actorName: req.user!.fullName,
+        actorRole: req.user!.role,
+        action: 'DELETE_INCOME_ENTRY',
+        entityType: 'Income_Entries',
+        entityId: cur.id,
+        summary: `Deleted income entry "${cur.description || cur.category}" (₹${cur.amount || '0'}) and synced linked records`,
+      });
     });
     res.json({ ok: true });
   } catch (err) {

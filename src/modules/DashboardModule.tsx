@@ -11,11 +11,11 @@ import {
   ArrowUpRight,
   FolderKanban,
   RefreshCw,
-  Scissors,
   ShoppingCart,
+  Tag,
   Wallet,
 } from 'lucide-react';
-import { apiRequest } from '../lib/api';
+import { apiRequest, onApiMutation } from '../lib/api';
 import { formatINR, todayISO } from '../../shared/types';
 import { Button, Panel, StatusText } from '../components/ui/Primitives';
 
@@ -88,8 +88,14 @@ export interface DashboardData {
 
 type PeriodKey = 'daily' | 'monthly' | 'yearly' | 'all';
 
-// Client-side memory cache for instant tab switching & period toggling
+// Client-side memory cache for instant tab switching — automatically cleared on any write/delete
 const dashboardResponseCache = new Map<string, DashboardData>();
+let dashboardNeedsServerRefresh = false;
+
+onApiMutation(() => {
+  dashboardResponseCache.clear();
+  dashboardNeedsServerRefresh = true;
+});
 
 function formatCompactINR(value: number): string {
   const abs = Math.abs(value);
@@ -171,8 +177,10 @@ export function DashboardModule({
       setError('');
 
       try {
-        const qs = `period=${period}&date=${encodeURIComponent(refDate)}${forceRefresh ? '&refresh=1' : ''}`;
+        const shouldBypassServerCache = forceRefresh || dashboardNeedsServerRefresh;
+        const qs = `period=${period}&date=${encodeURIComponent(refDate)}${shouldBypassServerCache ? '&refresh=1' : ''}`;
         const res = await apiRequest<DashboardData>(`/api/dashboard?${qs}`);
+        dashboardNeedsServerRefresh = false;
         dashboardResponseCache.set(key, res);
         setData(res);
       } catch (err) {
@@ -326,8 +334,8 @@ export function DashboardModule({
           {[
             { label: 'Clients & Projects', tab: 'clients-projects', icon: FolderKanban },
             { label: 'Hardware Billing', tab: 'hardware-sales', icon: ShoppingCart },
+            { label: 'Rates', tab: 'rates', icon: Tag },
             { label: 'Income & Expenses', tab: 'income-expenses', icon: Wallet },
-            { label: 'Material Wastage', tab: 'material-usage', icon: Scissors },
           ].map((shortcut) => {
             const Icon = shortcut.icon;
             return (
@@ -415,7 +423,7 @@ export function DashboardModule({
             </span>
             <ArrowUpRight className="w-3.5 h-3.5 text-slate-300 group-hover:text-slate-700 transition-colors shrink-0" />
           </div>
-          <p className="text-lg sm:text-2xl font-bold text-emerald-700 font-num tracking-tight mt-2 truncate">
+          <p className="text-lg sm:text-2xl font-bold text-[#15803D] font-num tracking-tight mt-2 truncate">
             {formatINR(s.totalCustomerCollections)}
           </p>
           <div className="mt-2 pt-2 border-t border-slate-100 space-y-1.5">
@@ -427,7 +435,7 @@ export function DashboardModule({
             </div>
             <div className="h-1 w-full bg-slate-100 rounded-full overflow-hidden">
               <div
-                className="h-full bg-emerald-600 rounded-full transition-all duration-300"
+                className="h-full bg-[#15803D] rounded-full transition-all duration-300"
                 style={{ width: `${metrics.collectionRate}%` }}
               />
             </div>
@@ -467,7 +475,7 @@ export function DashboardModule({
               step: '04. Cash Collected',
               value: s.windowCollections,
               note: `Window due ${formatINR(s.windowOutstanding)}`,
-              tone: 'text-emerald-700',
+              tone: 'text-[#15803D]',
             },
           ].map((col, idx) => (
             <div
@@ -528,22 +536,22 @@ export function DashboardModule({
             {chartMode === 'revenue' ? (
               <>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-xs bg-slate-900 inline-block" />
+                  <span className="w-2.5 h-2.5 rounded-xs bg-[#0F172A] inline-block" />
                   Window Sales
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-xs bg-blue-700 inline-block" />
+                  <span className="w-2.5 h-2.5 rounded-xs bg-[#64748B] inline-block" />
                   Hardware Sales
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-xs bg-emerald-600 inline-block" />
+                  <span className="w-2.5 h-2.5 rounded-xs bg-[#15803D] inline-block" />
                   Collections
                 </span>
               </>
             ) : (
               <>
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-xs bg-emerald-600 inline-block" />
+                  <span className="w-2.5 h-2.5 rounded-xs bg-[#15803D] inline-block" />
                   Cash Collected
                 </span>
                 <span className="inline-flex items-center gap-1.5">
@@ -589,14 +597,14 @@ export function DashboardModule({
                 />
                 {chartMode === 'revenue' ? (
                   <>
-                    <Bar dataKey="windowSales" name="Window Sales" fill="#0f172a" radius={[4, 4, 0, 0]} maxBarSize={24} />
-                    <Bar dataKey="hardwareSales" name="Hardware Sales" fill="#1d4ed8" radius={[4, 4, 0, 0]} maxBarSize={24} />
-                    <Bar dataKey="collections" name="Collections" fill="#16a34a" radius={[4, 4, 0, 0]} maxBarSize={24} />
+                    <Bar dataKey="windowSales" name="Window Sales" fill="#0F172A" radius={[4, 4, 0, 0]} maxBarSize={24} />
+                    <Bar dataKey="hardwareSales" name="Hardware Sales" fill="#64748B" radius={[4, 4, 0, 0]} maxBarSize={24} />
+                    <Bar dataKey="collections" name="Collections" fill="#15803D" radius={[4, 4, 0, 0]} maxBarSize={24} />
                   </>
                 ) : (
                   <>
-                    <Bar dataKey="collections" name="Cash Collected" fill="#16a34a" radius={[4, 4, 0, 0]} maxBarSize={28} />
-                    <Bar dataKey="expenses" name="Operating Expenses" fill="#d97706" radius={[4, 4, 0, 0]} maxBarSize={28} />
+                    <Bar dataKey="collections" name="Cash Collected" fill="#15803D" radius={[4, 4, 0, 0]} maxBarSize={28} />
+                    <Bar dataKey="expenses" name="Operating Expenses" fill="#D97706" radius={[4, 4, 0, 0]} maxBarSize={28} />
                   </>
                 )}
               </BarChart>
@@ -712,104 +720,85 @@ export function DashboardModule({
         </Panel>
 
         <Panel
-          title="Inventory & Wastage Health"
-          subtitle="Shared stock ledger across Hardware Counter & Window Fabrication"
+          title="Receivables & Rates Overview"
+          subtitle="Pending customer dues, supplier balances, and quick access to saved material rates"
           action={
-            <Button variant="secondary" size="sm" onClick={() => onNavigate('inventory-rates')}>
-              Manage Stock
+            <Button variant="secondary" size="sm" onClick={() => onNavigate('rates')}>
+              Manage Rates
             </Button>
           }
         >
           <div className="grid grid-cols-2 gap-2.5 mb-3.5">
             <button
               type="button"
-              onClick={() => onNavigate('inventory-rates')}
-              className="text-left p-3 rounded-lg border border-slate-200 hover:border-slate-400 transition-colors cursor-pointer"
+              onClick={() => onNavigate('clients-projects', 'outstanding')}
+              className="group text-left p-3 rounded-lg border border-slate-200 hover:border-slate-400 transition-colors cursor-pointer"
             >
-              <p className="text-[11px] text-slate-500">Active SKUs · Total Units</p>
-              <p className="text-base sm:text-lg font-bold font-num text-slate-900 mt-0.5">
-                {inv.totalProducts} <span className="text-xs font-normal text-slate-400">· {inv.totalStockQty} units</span>
+              <div className="flex items-center justify-between gap-1">
+                <p className="text-[11px] text-slate-500">Window Balance Due</p>
+                <ArrowUpRight className="w-3.5 h-3.5 text-slate-300 group-hover:text-slate-700 shrink-0" />
+              </div>
+              <p className="text-base sm:text-lg font-bold font-num text-amber-700 mt-1 truncate">
+                {formatINR(s.windowOutstanding)}
               </p>
             </button>
 
             <button
               type="button"
-              onClick={() => onNavigate('inventory-rates', 'low_stock')}
-              className="text-left p-3 rounded-lg border border-slate-200 hover:border-slate-400 transition-colors cursor-pointer"
+              onClick={() => onNavigate('hardware-sales')}
+              className="group text-left p-3 rounded-lg border border-slate-200 hover:border-slate-400 transition-colors cursor-pointer"
             >
-              <p className="text-[11px] text-slate-500">Low Stock / Out of Stock</p>
-              <p className="text-base sm:text-lg font-bold font-num text-amber-700 mt-0.5">
-                {inv.lowStockCount} <span className="text-slate-300">/</span>{' '}
-                <span className="text-red-700">{inv.outOfStockCount}</span>
+              <div className="flex items-center justify-between gap-1">
+                <p className="text-[11px] text-slate-500">Hardware Balance Due</p>
+                <ArrowUpRight className="w-3.5 h-3.5 text-slate-300 group-hover:text-slate-700 shrink-0" />
+              </div>
+              <p className="text-base sm:text-lg font-bold font-num text-amber-700 mt-1 truncate">
+                {formatINR(s.hardwareOutstanding)}
               </p>
             </button>
 
-            <div className="p-3 rounded-lg border border-slate-200">
-              <p className="text-[11px] text-slate-500">Stock Valuation (Cost)</p>
-              <p className="text-base sm:text-lg font-bold font-num text-slate-900 mt-0.5 truncate">
-                {formatINR(inv.inventoryPurchaseValue)}
+            <button
+              type="button"
+              onClick={() => onNavigate('suppliers-purchases')}
+              className="group text-left p-3 rounded-lg border border-slate-200 hover:border-slate-400 transition-colors cursor-pointer"
+            >
+              <div className="flex items-center justify-between gap-1">
+                <p className="text-[11px] text-slate-500">Supplier Payable</p>
+                <ArrowUpRight className="w-3.5 h-3.5 text-slate-300 group-hover:text-slate-700 shrink-0" />
+              </div>
+              <p className="text-base sm:text-lg font-bold font-num text-slate-900 mt-1 truncate">
+                {formatINR(f.supplierOutstanding)}
               </p>
-            </div>
+            </button>
 
             <button
               type="button"
-              onClick={() => onNavigate('material-usage')}
-              className="text-left p-3 rounded-lg border border-slate-200 hover:border-slate-400 transition-colors cursor-pointer"
+              onClick={() => onNavigate('rates')}
+              className="group text-left p-3 rounded-lg border border-slate-200 hover:border-slate-400 transition-colors cursor-pointer"
             >
-              <p className="text-[11px] text-slate-500">Monthly Wastage Cost</p>
-              <p className="text-base sm:text-lg font-bold font-num text-red-700 mt-0.5 truncate">
-                {formatINR(inv.monthlyWastageCost)}
+              <div className="flex items-center justify-between gap-1">
+                <p className="text-[11px] text-slate-500">Saved Material Rates</p>
+                <ArrowUpRight className="w-3.5 h-3.5 text-slate-300 group-hover:text-slate-700 shrink-0" />
+              </div>
+              <p className="text-base sm:text-lg font-bold font-num text-slate-900 mt-1 truncate">
+                {inv.totalProducts} <span className="text-xs font-normal text-slate-400">items</span>
               </p>
             </button>
           </div>
 
-          {inv.totalProducts > 0 && (
-            <div className="mb-3.5">
-              <div className="flex items-center justify-between text-[11px] text-slate-500 mb-1">
-                <span>Stock Availability Health</span>
-                <span className="font-num font-medium text-slate-700">
-                  {metrics.healthyStockCount}/{inv.totalProducts} healthy ({metrics.healthyStockPct}%)
-                </span>
-              </div>
-              <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-slate-900 rounded-full transition-all duration-300"
-                  style={{ width: `${metrics.healthyStockPct}%` }}
-                />
-              </div>
-            </div>
-          )}
-
-          {inv.lowStockItems.length > 0 ? (
-            <div className="border-t border-slate-200 pt-3">
-              <div className="flex items-center justify-between mb-2">
-                <p className="text-xs font-semibold text-slate-800">Reorder Watchlist</p>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('inventory-rates', 'low_stock')}
-                  className="text-[11px] font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
-                >
-                  View all
-                </button>
-              </div>
-              <div className="divide-y divide-slate-100">
-                {inv.lowStockItems.slice(0, 4).map((it) => (
-                  <div key={it.id} className="flex items-center justify-between py-1.5 text-xs gap-2">
-                    <span className="text-slate-700 truncate">{it.item_name}</span>
-                    <span className="font-num text-amber-700 font-medium whitespace-nowrap">
-                      {it.available_stock} / min {it.minimum_stock} {it.unit}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          ) : (
-            <p className="text-xs text-slate-500 border-t border-slate-200 pt-3">
-              {inv.totalProducts === 0
-                ? 'No inventory items yet. Import your workbook in Inventory & Rates or add products manually.'
-                : 'All active inventory items are above minimum reorder thresholds.'}
-            </p>
-          )}
+          <div className="border-t border-slate-200 pt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-slate-600">
+              Total Customer Receivables:{' '}
+              <strong className="font-num text-slate-900">{formatINR(s.outstandingCustomerBalances)}</strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => onNavigate('hardware-sales')}
+              className="font-medium text-slate-800 hover:text-slate-950 underline underline-offset-2 cursor-pointer"
+            >
+              Create Hardware Bill
+            </button>
+          </div>
         </Panel>
       </div>
     </div>

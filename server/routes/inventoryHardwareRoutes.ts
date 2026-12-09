@@ -51,13 +51,16 @@ const hardwareSaleSchema = z.object({
   items: z
     .array(
       z.object({
-        inventory_id: z.string().trim().min(1),
+        inventory_id: z.string().trim().optional().default(''),
+        item_code: z.string().trim().optional().default(''),
+        item_name: z.string().trim().optional().default(''),
+        unit: z.string().trim().optional().default('Pieces'),
         qty: z.coerce.number().positive(),
         applied_rate: z.coerce.number().min(0),
         gst_rate: z.coerce.number().min(0).max(28).optional(),
       })
     )
-    .min(1, 'Select at least one inventory item'),
+    .min(1, 'Add at least one product to the bill'),
 });
 
 const materialIssueSchema = z.object({
@@ -636,10 +639,14 @@ inventoryHardwareRouter.post('/hardware-sales', async (req: AuthedRequest, res) 
       const inventory = await db.getAll('Inventory_Master');
       const invMap = new Map(inventory.map((i) => [i.id, i]));
 
-      // Validate stock & rate override permissions BEFORE writing anything
+      // Compute line items (supports direct free-entry products as well as saved rates without stock blocking)
       let subtotal = 0;
       const computedLines: Array<{
-        inv: (typeof inventory)[0];
+        inv: (typeof inventory)[0] | null;
+        itemCode: string;
+        itemName: string;
+        unit: string;
+        costSnapshot: string;
         qty: number;
         masterRate: number;
         appliedRate: number;
@@ -649,23 +656,24 @@ inventoryHardwareRouter.post('/hardware-sales', async (req: AuthedRequest, res) 
       }> = [];
 
       for (const line of d.items) {
-        const inv = invMap.get(line.inventory_id);
-        if (!inv) throw new Error(`Inventory item not found: ${line.inventory_id}`);
-        if (inv.active === 'false') throw new Error(`Item "${inv.item_name}" is inactive`);
-        const avail = Number(inv.available_stock || 0);
-        if (line.qty > avail + 1e-6) {
-          throw new Error(`Insufficient stock for ${inv.item_name}. Available: ${avail} ${inv.unit}`);
+        const inv = line.inventory_id ? invMap.get(line.inventory_id) || null : null;
+        const itemName = (line.item_name || inv?.item_name || '').trim();
+        if (!itemName) {
+          throw new Error('Each bill line must include a product name');
         }
-        const masterRate = Number(inv.selling_price || 0);
-        const overridden = Math.abs(line.applied_rate - masterRate) > 0.01;
-        if (overridden && req.user!.role !== 'OWNER') {
-          throw new Error(`Rate override on "${inv.item_name}" requires Owner authorisation.`);
-        }
-        const gstRate = d.doc_type === 'GST Tax Invoice' ? (line.gst_rate ?? Number(inv.gst_rate || 18)) : 0;
+        const itemCode = (line.item_code || inv?.item_code || '').trim();
+        const unit = (line.unit || inv?.unit || 'Pieces').trim() || 'Pieces';
+        const masterRate = inv ? Number(inv.selling_price || 0) : line.applied_rate;
+        const overridden = inv ? Math.abs(line.applied_rate - masterRate) > 0.01 : false;
+        const gstRate = d.doc_type === 'GST Tax Invoice' ? (line.gst_rate ?? Number(inv?.gst_rate || 18)) : 0;
         const lineTaxable = Number((line.qty * line.applied_rate).toFixed(2));
         subtotal += lineTaxable;
         computedLines.push({
           inv,
+          itemCode,
+          itemName,
+          unit,
+          costSnapshot: inv?.cost_price || '0',
           qty: line.qty,
           masterRate,
           appliedRate: line.applied_rate,
@@ -755,7 +763,6 @@ inventoryHardwareRouter.post('/hardware-sales', async (req: AuthedRequest, res) 
       });
 
       const saleItemRows: Record<string, string>[] = [];
-      const stockTxRows: Record<string, string>[] = [];
 
       for (const l of computedLines) {
         const lineTax = Number((l.lineTaxable * discountRatio * (l.gstRate / 100)).toFixed(2));
@@ -764,10 +771,10 @@ inventoryHardwareRouter.post('/hardware-sales', async (req: AuthedRequest, res) 
           id: crypto.randomUUID(),
           sale_id: saleId,
           invoice_no: invoiceNo,
-          inventory_id: l.inv.id,
-          item_code: l.inv.item_code,
-          item_name: l.inv.item_name,
-          unit: l.inv.unit,
+          inventory_id: l.inv?.id || '',
+          item_code: l.itemCode,
+          item_name: l.itemName,
+          unit: l.unit,
           qty: String(l.qty),
           master_rate: l.masterRate.toFixed(2),
           applied_rate: l.appliedRate.toFixed(2),
@@ -775,40 +782,12 @@ inventoryHardwareRouter.post('/hardware-sales', async (req: AuthedRequest, res) 
           gst_rate: String(l.gstRate),
           tax_amount: lineTax.toFixed(2),
           line_total: lineTotal.toFixed(2),
-          cost_snapshot: l.inv.cost_price || '0',
-          created_at: now,
-        });
-
-        // Immediately deduct sold quantity from shared Inventory_Master (never modifying master price)
-        const nextStock = Math.max(0, Number((Number(l.inv.available_stock || 0) - l.qty).toFixed(4)));
-        await db.updateById('Inventory_Master', l.inv.id, {
-          available_stock: String(nextStock),
-          updated_at: now,
-        });
-
-        stockTxRows.push({
-          id: crypto.randomUUID(),
-          tx_date: saleDate,
-          inventory_id: l.inv.id,
-          item_code: l.inv.item_code,
-          item_name: l.inv.item_name,
-          tx_type: 'HARDWARE_SALE',
-          direction: 'OUT',
-          quantity: String(l.qty),
-          unit: l.inv.unit,
-          unit_cost: l.inv.cost_price || '0',
-          reference_type: 'HARDWARE_SALE',
-          reference_id: saleId,
-          reference_no: invoiceNo,
-          project_id: '',
-          notes: `Sold on ${invoiceNo} (${customerName})`,
-          created_by: req.user!.fullName,
+          cost_snapshot: l.costSnapshot,
           created_at: now,
         });
       }
 
       await db.insertMany('Hardware_Sale_Items', saleItemRows);
-      await db.insertMany('Stock_Transactions', stockTxRows);
 
       // Record initial payment receipt if any amount was collected immediately
       if (paidAmount > 0) {
@@ -940,33 +919,16 @@ inventoryHardwareRouter.post('/hardware-sales/:id/cancel', requireRole('OWNER'),
       const items = allSaleItems.filter((i) => i.sale_id === sale.id && Number(i.qty || 0) > 0);
 
       for (const item of items) {
-        const inv = await db.getById('Inventory_Master', item.inventory_id);
-        if (inv) {
-          const nextStock = Number((Number(inv.available_stock || 0) + Number(item.qty || 0)).toFixed(4));
-          await db.updateById('Inventory_Master', inv.id, {
-            available_stock: String(nextStock),
-            updated_at: now,
-          });
+        if (item.inventory_id) {
+          const inv = await db.getById('Inventory_Master', item.inventory_id);
+          if (inv) {
+            const nextStock = Number((Number(inv.available_stock || 0) + Number(item.qty || 0)).toFixed(4));
+            await db.updateById('Inventory_Master', inv.id, {
+              available_stock: String(nextStock),
+              updated_at: now,
+            });
+          }
         }
-        await db.insert('Stock_Transactions', {
-          id: crypto.randomUUID(),
-          tx_date: todayISO(),
-          inventory_id: item.inventory_id,
-          item_code: item.item_code,
-          item_name: item.item_name,
-          tx_type: 'HARDWARE_SALE_REVERSAL',
-          direction: 'IN',
-          quantity: item.qty,
-          unit: item.unit,
-          unit_cost: item.cost_snapshot || '0',
-          reference_type: 'HARDWARE_SALE_CANCEL',
-          reference_id: sale.id,
-          reference_no: sale.invoice_no,
-          project_id: '',
-          notes: `Reversal for cancelled invoice ${sale.invoice_no}`,
-          created_by: req.user!.fullName,
-          created_at: now,
-        });
       }
 
       // Remove all cash flows (Customer_Payments & Income_Entries) linked to this cancelled sale
@@ -1109,34 +1071,16 @@ inventoryHardwareRouter.post('/hardware-sales/:id/return', async (req: AuthedReq
         nextLineQtys.set(line.id, remainingQty);
 
         if (retQty > 0) {
-          const inv = line.inventory_id ? await db.getById('Inventory_Master', line.inventory_id) : null;
-          if (inv) {
-            const nextStock = Number((Number(inv.available_stock || 0) + retQty).toFixed(4));
-            await db.updateById('Inventory_Master', inv.id, {
-              available_stock: String(nextStock),
-              updated_at: now,
-            });
+          if (line.inventory_id) {
+            const inv = await db.getById('Inventory_Master', line.inventory_id);
+            if (inv) {
+              const nextStock = Number((Number(inv.available_stock || 0) + retQty).toFixed(4));
+              await db.updateById('Inventory_Master', inv.id, {
+                available_stock: String(nextStock),
+                updated_at: now,
+              });
+            }
           }
-
-          await db.insert('Stock_Transactions', {
-            id: crypto.randomUUID(),
-            tx_date: today,
-            inventory_id: line.inventory_id,
-            item_code: line.item_code,
-            item_name: line.item_name,
-            tx_type: 'HARDWARE_SALE_RETURN',
-            direction: 'IN',
-            quantity: String(retQty),
-            unit: line.unit,
-            unit_cost: line.cost_snapshot || '0',
-            reference_type: 'HARDWARE_SALE_RETURN',
-            reference_id: sale.id,
-            reference_no: sale.invoice_no,
-            project_id: '',
-            notes: `Returned ${retQty} ${line.unit} on ${sale.invoice_no}${parsed.data.reason ? ` (${parsed.data.reason})` : ''}`,
-            created_by: req.user!.fullName,
-            created_at: now,
-          });
           returnedSummaries.push(`${retQty} ${line.unit} ${line.item_name}`);
         }
       }

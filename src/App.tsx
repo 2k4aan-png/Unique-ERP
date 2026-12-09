@@ -3,8 +3,7 @@ import {
   LayoutDashboard,
   FolderKanban,
   ShoppingCart,
-  Boxes,
-  Scissors,
+  Tag,
   Users,
   CalendarClock,
   Wallet,
@@ -17,6 +16,7 @@ import {
 import { apiRequest } from './lib/api';
 import { AuthUser, BusinessSettings, DEFAULT_BUSINESS_SETTINGS } from '../shared/types';
 import { DashboardModule } from './modules/DashboardModule';
+import { UniqueBrandLockup, UniqueBrandMark } from './components/BrandLogo';
 
 const ClientsProjectsModule = lazy(() =>
   import('./modules/ClientsProjectsModule').then((m) => ({ default: m.ClientsProjectsModule }))
@@ -24,11 +24,8 @@ const ClientsProjectsModule = lazy(() =>
 const HardwareSalesModule = lazy(() =>
   import('./modules/HardwareSalesModule').then((m) => ({ default: m.HardwareSalesModule }))
 );
-const InventoryRatesModule = lazy(() =>
-  import('./modules/InventoryRatesModule').then((m) => ({ default: m.InventoryRatesModule }))
-);
-const MaterialUsageWastageModule = lazy(() =>
-  import('./modules/MaterialUsageWastageModule').then((m) => ({ default: m.MaterialUsageWastageModule }))
+const RatesModule = lazy(() =>
+  import('./modules/RatesModule').then((m) => ({ default: m.RatesModule }))
 );
 const EmployeesModule = lazy(() =>
   import('./modules/EmployeesModule').then((m) => ({ default: m.EmployeesModule }))
@@ -53,8 +50,7 @@ type NavId =
   | 'dashboard'
   | 'clients-projects'
   | 'hardware-sales'
-  | 'inventory-rates'
-  | 'material-usage'
+  | 'rates'
   | 'employees'
   | 'attendance-payroll'
   | 'income-expenses'
@@ -66,8 +62,7 @@ const NAV_ITEMS: Array<{ id: NavId; label: string; icon: React.ComponentType<{ c
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'clients-projects', label: 'Clients & Projects', icon: FolderKanban },
   { id: 'hardware-sales', label: 'Hardware Sales', icon: ShoppingCart },
-  { id: 'inventory-rates', label: 'Inventory & Rates', icon: Boxes },
-  { id: 'material-usage', label: 'Material Usage & Wastage', icon: Scissors },
+  { id: 'rates', label: 'Rates', icon: Tag },
   { id: 'employees', label: 'Employees', icon: Users },
   { id: 'attendance-payroll', label: 'Attendance & Payroll', icon: CalendarClock },
   { id: 'income-expenses', label: 'Income & Expenses', icon: Wallet },
@@ -143,30 +138,28 @@ export default function App() {
 
       {/* Left Sidebar Navigation */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-56 sm:w-64 bg-slate-950 text-slate-100 flex flex-col transition-transform duration-200 lg:static lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 w-60 sm:w-64 bg-[#0F172A] text-slate-100 flex flex-col border-r border-slate-800/80 transition-transform duration-200 lg:static lg:translate-x-0 ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <div className="px-4 py-3 sm:px-5 sm:py-4 border-b border-slate-800 flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <h1 className="text-xs sm:text-sm font-bold tracking-tight text-white truncate">
-              {settings.businessName || 'UNIQUE ALUMINIUM'}
-            </h1>
-            <p className="text-[10px] sm:text-[11px] text-slate-400 truncate mt-0.5">
-              Window &amp; Hardware ERP
-            </p>
-          </div>
+        <div className="h-[3px] w-full bg-[#15803D] shrink-0" />
+        <div className="px-4 py-3.5 sm:px-5 sm:py-4 border-b border-slate-800/90 flex items-center justify-between gap-2">
+          <UniqueBrandLockup
+            prefix={settings.brandPrefix || 'Unique'}
+            suffix={settings.brandSuffix || 'ALUMINIUM & INTERIORS'}
+            theme="dark"
+          />
           <button
             type="button"
             onClick={() => setMobileMenuOpen(false)}
-            className="lg:hidden p-1 rounded text-slate-400 hover:text-white cursor-pointer"
+            className="lg:hidden p-1 rounded text-slate-400 hover:text-white cursor-pointer shrink-0"
             aria-label="Close navigation"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-2.5 sm:px-3 py-2.5 sm:py-3 pb-20 lg:pb-3 space-y-0.5">
+        <nav className="flex-1 overflow-y-auto px-2.5 sm:px-3 py-3 pb-20 lg:pb-3 space-y-0.5">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeNav === item.id;
@@ -175,25 +168,30 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => handleNavigate(item.id)}
-                className={`w-full flex items-center gap-2 sm:gap-2.5 px-2.5 sm:px-3 py-2 sm:py-2.5 rounded-lg text-xs sm:text-sm font-medium transition-colors text-left cursor-pointer ${
+                className={`w-full flex items-center gap-2.5 px-3 py-2 sm:py-2.5 rounded-lg text-xs sm:text-sm font-medium transition-colors text-left cursor-pointer ${
                   active
-                    ? 'bg-white text-slate-950'
-                    : 'text-slate-300 hover:bg-slate-900 hover:text-white'
+                    ? 'bg-[#15803D] text-white'
+                    : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-white' : 'text-slate-400'}`} />
                 <span className="truncate">{item.label}</span>
               </button>
             );
           })}
         </nav>
+
+        <div className="hidden lg:block px-4 py-3 border-t border-slate-800/90 text-[10px] text-slate-400">
+          <p className="font-medium text-slate-300 truncate">uPVC &amp; Aluminium ERP</p>
+          <p className="truncate mt-0.5">{settings.email || 'uniquewindows.in@gmail.com'}</p>
+        </div>
       </aside>
 
       {/* Main Content Workspace */}
       <div className="flex-1 min-w-0 flex flex-col min-h-screen">
         <header className="sticky top-0 z-20 bg-white/95 backdrop-blur-sm border-b border-slate-200">
-          <div className="px-3 sm:px-6 h-11 sm:h-14 flex items-center justify-between gap-2.5">
-            <div className="flex items-center gap-2 min-w-0">
+          <div className="px-3 sm:px-6 h-12 sm:h-14 flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
@@ -202,12 +200,13 @@ export default function App() {
               >
                 <Menu className="w-4 h-4" />
               </button>
+              <UniqueBrandMark theme="light" className="w-6 h-6 shrink-0 lg:hidden" />
               <div className="min-w-0">
-                <h2 className="text-xs sm:text-base font-semibold text-slate-900 truncate leading-tight">
+                <h2 className="text-xs sm:text-base font-semibold text-[#0F172A] truncate leading-tight">
                   {currentNavMeta.label}
                 </h2>
-                <p className="text-[10px] text-slate-500 truncate lg:hidden leading-tight">
-                  {settings.businessName || 'UNIQUE ALUMINIUM'}
+                <p className="text-[10px] font-semibold tracking-wider uppercase text-[#15803D] truncate lg:hidden leading-tight">
+                  {settings.brandPrefix || 'Unique'} {settings.brandSuffix || 'ALUMINIUM & INTERIORS'}
                 </p>
               </div>
             </div>
@@ -228,11 +227,11 @@ export default function App() {
                   onClick={() => handleNavigate(item.id)}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     active
-                      ? 'bg-slate-900 text-white'
+                      ? 'bg-[#0F172A] text-white'
                       : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                   }`}
                 >
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <Icon className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-[#4ADE80]' : 'text-slate-500'}`} />
                   <span>{item.label}</span>
                 </button>
               );
@@ -264,16 +263,7 @@ export default function App() {
                 <HardwareSalesModule user={user} settings={settings} onNotify={notify} />
               )}
 
-              {activeNav === 'inventory-rates' && (
-                <InventoryRatesModule
-                  user={user}
-                  settings={settings}
-                  initialFilter={navFilter}
-                  onNotify={notify}
-                />
-              )}
-
-              {activeNav === 'material-usage' && <MaterialUsageWastageModule onNotify={notify} />}
+              {activeNav === 'rates' && <RatesModule onNotify={notify} />}
 
               {activeNav === 'employees' && (
                 <EmployeesModule user={user} settings={settings} onNotify={notify} />

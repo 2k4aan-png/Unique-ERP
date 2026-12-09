@@ -1,5 +1,13 @@
 let memoryAuthToken: string | null = null;
 let onUnauthorizedCallback: (() => void) | null = null;
+const mutationListeners = new Set<() => void>();
+
+export function onApiMutation(cb: () => void): () => void {
+  mutationListeners.add(cb);
+  return () => {
+    mutationListeners.delete(cb);
+  };
+}
 
 export function setAuthToken(token: string | null) {
   memoryAuthToken = token;
@@ -21,6 +29,7 @@ export async function apiRequest<T = unknown>(
     skipAuth?: boolean;
   } = {}
 ): Promise<T> {
+  const method = (options.method || 'GET').toUpperCase();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
@@ -29,8 +38,9 @@ export async function apiRequest<T = unknown>(
   }
 
   const res = await fetch(path, {
-    method: options.method || 'GET',
+    method,
     headers,
+    cache: method === 'GET' ? 'no-store' : undefined,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
   });
 
@@ -48,6 +58,16 @@ export async function apiRequest<T = unknown>(
     }
     const errMsg = (data as { error?: string })?.error || `Request failed (${res.status})`;
     throw new Error(errMsg);
+  }
+
+  if (method !== 'GET' && method !== 'HEAD') {
+    mutationListeners.forEach((cb) => {
+      try {
+        cb();
+      } catch {
+        // ignore listener errors
+      }
+    });
   }
 
   return data as T;

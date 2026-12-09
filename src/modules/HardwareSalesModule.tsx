@@ -1,8 +1,25 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ColumnDef } from '../components/ui/Primitives';
-import { Plus, Trash2, Download, CreditCard, RotateCcw, Search, Save } from 'lucide-react';
+import {
+  Plus,
+  Trash2,
+  Download,
+  CreditCard,
+  RotateCcw,
+  Search,
+  Save,
+  MessageCircle,
+  Share2,
+  Copy,
+  Check,
+} from 'lucide-react';
 import { apiRequest } from '../lib/api';
-import { downloadHardwareInvoicePdf } from '../lib/pdf';
+import { buildHardwareInvoicePdfFile, downloadHardwareInvoicePdf } from '../lib/pdf';
+import {
+  buildHardwareBillWhatsAppText,
+  buildWhatsAppUrl,
+  sharePdfFile,
+} from '../lib/whatsapp';
 import { AuthUser, BusinessSettings, formatDateDDMMYYYY, formatINR, todayISO } from '../../shared/types';
 import {
   Button,
@@ -22,26 +39,46 @@ interface HardwareSalesModuleProps {
   onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
 
+interface SavedRateOption {
+  key: string;
+  inventory_id: string;
+  item_code: string;
+  item_name: string;
+  category: string;
+  unit: string;
+  rate: number;
+  gst_rate: number;
+}
+
 interface CartLine {
+  line_key: string;
   inventory_id: string;
   item_code: string;
   item_name: string;
   unit: string;
-  available_stock: number;
-  master_rate: number;
   applied_rate: number;
   gst_rate: number;
   qty: number;
 }
 
-export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesModuleProps) {
+type SaleRecord = Record<string, unknown> & { items?: Array<Record<string, string>> };
+
+const QUICK_UNITS = ['Pieces', 'Sq.Ft', 'Sets', 'Running Feet', 'Kg', 'Boxes'];
+
+export function HardwareSalesModule({ settings, onNotify }: HardwareSalesModuleProps) {
   const [tab, setTab] = useState<'billing' | 'history'>('billing');
-  const [inventory, setInventory] = useState<Array<Record<string, string>>>([]);
+  const [savedRates, setSavedRates] = useState<SavedRateOption[]>([]);
   const [customers, setCustomers] = useState<Array<Record<string, string>>>([]);
-  const [sales, setSales] = useState<Array<Record<string, unknown> & { items?: Array<Record<string, string>> }>>([]);
+  const [sales, setSales] = useState<SaleRecord[]>([]);
+
+  // Direct add-product form state
+  const [quickName, setQuickName] = useState('');
+  const [quickUnit, setQuickUnit] = useState('Pieces');
+  const [quickQty, setQuickQty] = useState('1');
+  const [quickRate, setQuickRate] = useState('');
+  const [rateSearch, setRateSearch] = useState('');
 
   // Billing form state
-  const [itemSearch, setItemSearch] = useState('');
   const [cart, setCart] = useState<CartLine[]>([]);
   const [docType, setDocType] = useState<'Cash Bill' | 'GST Tax Invoice'>('Cash Bill');
   const [gstType, setGstType] = useState<'CGST_SGST' | 'IGST' | 'NONE'>('CGST_SGST');
@@ -58,6 +95,12 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  // WhatsApp share modal state
+  const [whatsappSale, setWhatsappSale] = useState<SaleRecord | null>(null);
+  const [waPhone, setWaPhone] = useState('');
+  const [waMessage, setWaMessage] = useState('');
+  const [waCopied, setWaCopied] = useState(false);
+
   // Payment modal for credit/partial hardware invoices
   const [paySale, setPaySale] = useState<Record<string, unknown> | null>(null);
   const [payAmt, setPayAmt] = useState('');
@@ -67,20 +110,48 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
   // Cancel, Delete & Product Return modals
   const [cancelSale, setCancelSale] = useState<Record<string, unknown> | null>(null);
   const [deleteSale, setDeleteSale] = useState<Record<string, unknown> | null>(null);
-  const [returnSale, setReturnSale] = useState<(Record<string, unknown> & { items?: Array<Record<string, string>> }) | null>(null);
+  const [returnSale, setReturnSale] = useState<SaleRecord | null>(null);
   const [returnQtys, setReturnQtys] = useState<Record<string, string>>({});
   const [returnReason, setReturnReason] = useState('');
 
   const loadData = async () => {
     try {
-      const [invRes, custRes, salesRes] = await Promise.all([
+      const [invRes, winRes, custRes, salesRes] = await Promise.all([
         apiRequest<{ items: Array<Record<string, string>> }>('/api/inventory'),
+        apiRequest<{ rates: Array<Record<string, string>> }>('/api/window-rates'),
         apiRequest<{ customers: Array<Record<string, string>> }>('/api/customers'),
-        apiRequest<{ sales: Array<Record<string, unknown> & { items?: Array<Record<string, string>> }> }>('/api/hardware-sales'),
+        apiRequest<{ sales: SaleRecord[] }>('/api/hardware-sales'),
       ]);
-      setInventory(invRes.items.filter((i) => i.active !== 'false'));
-      setCustomers(custRes.customers);
-      setSales(salesRes.sales);
+
+      const fromInv: SavedRateOption[] = (invRes.items || [])
+        .filter((i) => i.active !== 'false')
+        .map((i) => ({
+          key: `inv_${i.id}`,
+          inventory_id: i.id,
+          item_code: i.item_code || '',
+          item_name: i.item_name || '',
+          category: i.category || 'Hardware',
+          unit: String(i.unit || '').toLowerCase().includes('sq') ? 'Sq.Ft' : i.unit || 'Pieces',
+          rate: Number(i.selling_price || 0),
+          gst_rate: Number(i.gst_rate || 18),
+        }));
+
+      const fromWin: SavedRateOption[] = (winRes.rates || [])
+        .filter((r) => r.active !== 'false')
+        .map((r) => ({
+          key: `win_${r.id}`,
+          inventory_id: '',
+          item_code: r.rate_code || '',
+          item_name: r.window_name || '',
+          category: r.material || 'Window',
+          unit: 'Sq.Ft',
+          rate: Number(r.rate_per_sqft || 0),
+          gst_rate: 18,
+        }));
+
+      setSavedRates([...fromInv, ...fromWin].sort((a, b) => a.item_name.localeCompare(b.item_name)));
+      setCustomers(custRes.customers || []);
+      setSales(salesRes.sales || []);
     } catch (err) {
       onNotify((err as Error).message, 'error');
     }
@@ -90,46 +161,83 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
     loadData();
   }, []);
 
-  const searchResults = useMemo(() => {
-    const q = itemSearch.trim().toLowerCase();
-    if (!q) return inventory.slice(0, 12);
-    return inventory
-      .filter(
-        (i) =>
-          i.item_name.toLowerCase().includes(q) ||
-          i.item_code.toLowerCase().includes(q) ||
-          i.category.toLowerCase().includes(q)
-      )
-      .slice(0, 15);
-  }, [inventory, itemSearch]);
+  const openWhatsAppModal = (sale: SaleRecord) => {
+    setWhatsappSale(sale);
+    setWaPhone(String(sale.customer_phone || ''));
+    setWaMessage(buildHardwareBillWhatsAppText(sale, settings));
+    setWaCopied(false);
+  };
 
-  const addToCart = (item: Record<string, string>) => {
-    const avail = Number(item.available_stock || 0);
-    if (avail <= 0) {
-      onNotify(`"${item.item_name}" is out of stock.`, 'error');
+  const filteredRates = useMemo(() => {
+    const q = rateSearch.trim().toLowerCase();
+    if (!q) return savedRates.slice(0, 10);
+    return savedRates
+      .filter(
+        (r) =>
+          r.item_name.toLowerCase().includes(q) ||
+          r.category.toLowerCase().includes(q) ||
+          r.item_code.toLowerCase().includes(q)
+      )
+      .slice(0, 14);
+  }, [savedRates, rateSearch]);
+
+  const handleAddDirectProduct = (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = quickName.trim();
+    const qty = Number(quickQty);
+    const rate = Number(quickRate);
+    if (!name) {
+      onNotify('Enter a product name.', 'error');
       return;
     }
-    const existing = cart.find((c) => c.inventory_id === item.id);
-    if (existing) {
-      if (existing.qty + 1 > avail) {
-        onNotify(`Only ${avail} ${item.unit} available in stock.`, 'error');
-        return;
-      }
-      setCart(cart.map((c) => (c.inventory_id === item.id ? { ...c, qty: c.qty + 1 } : c)));
+    if (!Number.isFinite(qty) || qty <= 0) {
+      onNotify('Enter a valid quantity.', 'error');
       return;
     }
-    const selling = Number(item.selling_price || 0);
-    setCart([
-      ...cart,
+    if (!Number.isFinite(rate) || rate < 0) {
+      onNotify('Enter a valid rate.', 'error');
+      return;
+    }
+    setCart((prev) => [
+      ...prev,
       {
-        inventory_id: item.id,
+        line_key: `custom_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        inventory_id: '',
+        item_code: '',
+        item_name: name,
+        unit: quickUnit || 'Pieces',
+        applied_rate: rate,
+        gst_rate: settings.defaultGstRate || 18,
+        qty,
+      },
+    ]);
+    setQuickName('');
+    setQuickQty('1');
+    setQuickRate('');
+  };
+
+  const addSavedRateToCart = (item: SavedRateOption) => {
+    const existingIdx = cart.findIndex(
+      (c) =>
+        (item.inventory_id && c.inventory_id === item.inventory_id) ||
+        (!item.inventory_id && c.item_name === item.item_name && c.unit === item.unit)
+    );
+    if (existingIdx >= 0) {
+      setCart((prev) =>
+        prev.map((c, idx) => (idx === existingIdx ? { ...c, qty: Number((c.qty + 1).toFixed(2)) } : c))
+      );
+      return;
+    }
+    setCart((prev) => [
+      ...prev,
+      {
+        line_key: `rate_${item.key}_${Date.now()}`,
+        inventory_id: item.inventory_id,
         item_code: item.item_code,
         item_name: item.item_name,
         unit: item.unit,
-        available_stock: avail,
-        master_rate: selling,
-        applied_rate: selling,
-        gst_rate: Number(item.gst_rate || 18),
+        applied_rate: item.rate,
+        gst_rate: item.gst_rate,
         qty: 1,
       },
     ]);
@@ -169,48 +277,57 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
     };
   }, [cart, discountAmount, docType, gstType, paymentStatus, paidAmount]);
 
-  const handleGenerateInvoice = async (downloadPdf = true) => {
+  const handleGenerateInvoice = async (mode: 'save' | 'pdf' | 'whatsapp') => {
     if (cart.length === 0) {
-      onNotify('Add at least one hardware item to the bill.', 'error');
+      onNotify('Add at least one product to the bill.', 'error');
       return;
     }
+    const invalidLine = cart.find((c) => !c.item_name.trim() || c.qty <= 0);
+    if (invalidLine) {
+      onNotify('Every bill line needs a product name and quantity greater than 0.', 'error');
+      return;
+    }
+
     setSubmitting(true);
     try {
-      const res = await apiRequest<{ sale: Record<string, unknown> & { items?: Array<Record<string, string>> } }>(
-        '/api/hardware-sales',
-        {
-          method: 'POST',
-          body: {
-            doc_type: docType,
-            customer_id: customerId,
-            customer_name: customerName.trim() || 'Walk-in Customer',
-            customer_phone: customerPhone,
-            customer_gstin: customerGstin,
-            create_customer: createCustomer,
-            sale_date: saleDate,
-            discount_amount: Number(discountAmount) || 0,
-            gst_type: docType === 'GST Tax Invoice' ? gstType : 'NONE',
-            payment_status: paymentStatus,
-            paid_amount: paymentStatus === 'Partially Paid' ? Number(paidAmount) || 0 : totals.paid,
-            payment_method: paymentMethod,
-            notes,
-            items: cart.map((c) => ({
-              inventory_id: c.inventory_id,
-              qty: c.qty,
-              applied_rate: c.applied_rate,
-              gst_rate: c.gst_rate,
-            })),
-          },
-        }
-      );
-      onNotify(
-        downloadPdf
-          ? `Generated ${String(res.sale.invoice_no)}, deducted stock, and downloaded PDF.`
-          : `Saved ${String(res.sale.invoice_no)} and deducted sold stock.`
-      );
-      if (downloadPdf) {
+      const res = await apiRequest<{ sale: SaleRecord }>('/api/hardware-sales', {
+        method: 'POST',
+        body: {
+          doc_type: docType,
+          customer_id: customerId,
+          customer_name: customerName.trim() || 'Walk-in Customer',
+          customer_phone: customerPhone,
+          customer_gstin: customerGstin,
+          create_customer: createCustomer,
+          sale_date: saleDate,
+          discount_amount: Number(discountAmount) || 0,
+          gst_type: docType === 'GST Tax Invoice' ? gstType : 'NONE',
+          payment_status: paymentStatus,
+          paid_amount: paymentStatus === 'Partially Paid' ? Number(paidAmount) || 0 : totals.paid,
+          payment_method: paymentMethod,
+          notes,
+          items: cart.map((c) => ({
+            inventory_id: c.inventory_id,
+            item_code: c.item_code,
+            item_name: c.item_name.trim(),
+            unit: c.unit || 'Pieces',
+            qty: c.qty,
+            applied_rate: c.applied_rate,
+            gst_rate: c.gst_rate,
+          })),
+        },
+      });
+
+      if (mode === 'pdf') {
         downloadHardwareInvoicePdf(res.sale, settings);
+        onNotify(`Saved ${String(res.sale.invoice_no)} and downloaded PDF.`);
+      } else if (mode === 'whatsapp') {
+        onNotify(`Saved ${String(res.sale.invoice_no)}. Ready to send on WhatsApp.`);
+        openWhatsAppModal(res.sale);
+      } else {
+        onNotify(`Saved ${String(res.sale.invoice_no)}.`);
       }
+
       setCart([]);
       setCustomerId('');
       setCustomerName('');
@@ -225,6 +342,37 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
       onNotify((err as Error).message, 'error');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleSharePdfOnMobile = async () => {
+    if (!whatsappSale) return;
+    try {
+      const file = buildHardwareInvoicePdfFile(whatsappSale, settings);
+      const outcome = await sharePdfFile(
+        file,
+        `${String(whatsappSale.doc_type || 'Bill')} ${String(whatsappSale.invoice_no || '')}`,
+        waMessage
+      );
+      if (outcome === 'shared') {
+        onNotify('PDF bill shared.');
+      } else if (outcome === 'unsupported') {
+        downloadHardwareInvoicePdf(whatsappSale, settings);
+        onNotify('PDF downloaded — attach it directly inside your WhatsApp chat.');
+      }
+    } catch (err) {
+      onNotify((err as Error).message, 'error');
+    }
+  };
+
+  const handleCopyWhatsAppText = async () => {
+    try {
+      await navigator.clipboard.writeText(waMessage);
+      setWaCopied(true);
+      onNotify('Bill text copied to clipboard.');
+      setTimeout(() => setWaCopied(false), 2000);
+    } catch {
+      onNotify('Unable to copy automatically — select the text above to copy.', 'error');
     }
   };
 
@@ -249,7 +397,7 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
       setPaySale(null);
       setPayAmt('');
       setPayRef('');
-      onNotify('Payment recorded against hardware invoice.');
+      onNotify('Payment recorded against hardware bill.');
       await loadData();
     } catch (err) {
       onNotify((err as Error).message, 'error');
@@ -263,7 +411,7 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
     setSubmitting(true);
     try {
       await apiRequest(`/api/hardware-sales/${String(cancelSale.id)}/cancel`, { method: 'POST' });
-      onNotify(`Cancelled ${String(cancelSale.invoice_no)}, restored stock, and removed cash flows.`);
+      onNotify(`Cancelled ${String(cancelSale.invoice_no)} and removed linked cash flows.`);
       setCancelSale(null);
       await loadData();
     } catch (err) {
@@ -278,7 +426,7 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
     setSubmitting(true);
     try {
       await apiRequest(`/api/hardware-sales/${String(deleteSale.id)}`, { method: 'DELETE' });
-      onNotify(`Deleted ${String(deleteSale.invoice_no)} and removed all linked cash flows.`);
+      onNotify(`Deleted ${String(deleteSale.invoice_no)} and removed linked cash flows.`);
       setDeleteSale(null);
       await loadData();
     } catch (err) {
@@ -288,7 +436,7 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
     }
   };
 
-  const openReturnModal = (sale: Record<string, unknown> & { items?: Array<Record<string, string>> }) => {
+  const openReturnModal = (sale: SaleRecord) => {
     const init: Record<string, string> = {};
     for (const it of sale.items || []) {
       init[it.id] = '0';
@@ -374,9 +522,7 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
           },
         }
       );
-      onNotify(
-        `Returned items on ${String(returnSale.invoice_no)}: reduced bill by ${formatINR(res.creditAmount)} and restored stock.`
-      );
+      onNotify(`Returned items on ${String(returnSale.invoice_no)} and reduced bill by ${formatINR(res.creditAmount)}.`);
       setReturnSale(null);
       setReturnQtys({});
       setReturnReason('');
@@ -388,10 +534,10 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
     }
   };
 
-  const historyCols: ColumnDef<Record<string, unknown> & { items?: Array<Record<string, string>> }>[] = [
+  const historyCols: ColumnDef<SaleRecord>[] = [
     {
       accessorKey: 'invoice_no',
-      header: 'Invoice No.',
+      header: 'Bill No.',
       cell: ({ row }) => (
         <div>
           <p className="font-num font-semibold text-slate-900">{String(row.original.invoice_no)}</p>
@@ -428,7 +574,7 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
     },
     {
       accessorKey: 'outstanding_amount',
-      header: 'Outstanding',
+      header: 'Due',
       cell: ({ row }) => {
         const due = Number(row.original.outstanding_amount || 0);
         return (
@@ -461,6 +607,15 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
         const hasReturnableItems = (row.original.items || []).some((it) => Number(it.qty || 0) > 0);
         return (
           <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              variant="success"
+              size="sm"
+              onClick={() => openWhatsAppModal(row.original)}
+              title="Send bill on WhatsApp"
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              WhatsApp
+            </Button>
             <Button variant="secondary" size="sm" onClick={() => downloadHardwareInvoicePdf(row.original, settings)}>
               <Download className="w-3.5 h-3.5" />
               PDF
@@ -482,7 +637,7 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
                 variant="secondary"
                 size="sm"
                 onClick={() => openReturnModal(row.original)}
-                title="Return products and restore stock"
+                title="Return items on this bill"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 Return
@@ -521,119 +676,196 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
             tab === 'history' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
           }`}
         >
-          Hardware Sales History ({sales.length})
+          Sales History ({sales.length})
         </button>
       </div>
 
       {tab === 'billing' ? (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
-          {/* Left 2 Columns: Product Search & Selected Line Items */}
+          {/* Left 2 Columns: Direct Product Entry, Saved Rate Quick-Pick & Bill Line Items */}
           <div className="lg:col-span-2 space-y-5">
-            <Panel title="1. Select Hardware / Material Items" subtitle="Uses shared Inventory Master — stock deducts immediately on invoice generation.">
-              <div className="relative mb-3">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <Input
-                  value={itemSearch}
-                  onChange={(e) => setItemSearch(e.target.value)}
-                  placeholder="Search by item name, code, or category..."
-                  className="pl-9"
-                />
-              </div>
+            <Panel
+              title="1. Add Products to Bill"
+              subtitle="Enter any product directly with its quantity and rate, or tap a saved rate below."
+            >
+              <form onSubmit={handleAddDirectProduct} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                <div className="sm:col-span-5">
+                  <FieldLabel required>Product / Material Name</FieldLabel>
+                  <Input
+                    value={quickName}
+                    onChange={(e) => setQuickName(e.target.value)}
+                    placeholder="e.g., SS Handle, Toughened Glass, Silicone"
+                  />
+                </div>
+                <div className="grid grid-cols-3 sm:col-span-5 gap-2">
+                  <div>
+                    <FieldLabel>Unit</FieldLabel>
+                    <Select value={quickUnit} onChange={(e) => setQuickUnit(e.target.value)}>
+                      {QUICK_UNITS.map((u) => (
+                        <option key={u} value={u}>
+                          {u}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div>
+                    <FieldLabel required>Qty</FieldLabel>
+                    <Input
+                      type="number"
+                      step="any"
+                      min="0.01"
+                      value={quickQty}
+                      onChange={(e) => setQuickQty(e.target.value)}
+                      className="font-num"
+                    />
+                  </div>
+                  <div>
+                    <FieldLabel required>Rate (₹)</FieldLabel>
+                    <Input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={quickRate}
+                      onChange={(e) => setQuickRate(e.target.value)}
+                      placeholder="0"
+                      className="font-num"
+                    />
+                  </div>
+                </div>
+                <div className="sm:col-span-2">
+                  <Button type="submit" className="w-full">
+                    <Plus className="w-3.5 h-3.5" />
+                    Add
+                  </Button>
+                </div>
+              </form>
 
-              {searchResults.length === 0 ? (
-                <p className="text-xs text-slate-500 py-4 text-center">
-                  No active inventory items found. Add items in Inventory &amp; Rates first.
-                </p>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-60 overflow-y-auto pr-1">
-                  {searchResults.map((it) => {
-                    const stock = Number(it.available_stock || 0);
-                    return (
-                      <button
-                        key={it.id}
-                        type="button"
-                        onClick={() => addToCart(it)}
-                        disabled={stock <= 0}
-                        className="text-left p-3 rounded-lg border border-slate-200 hover:border-slate-900 disabled:opacity-50 transition-colors cursor-pointer flex justify-between items-center gap-2"
-                      >
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold text-slate-900 truncate">{it.item_name}</p>
-                          <p className="text-[11px] text-slate-500 font-num">
-                            {it.item_code} · Stock: {stock} {it.unit}
-                          </p>
-                        </div>
-                        <div className="text-right shrink-0">
-                          <p className="text-xs font-bold font-num text-slate-900">
-                            {it.selling_price ? formatINR(it.selling_price) : 'No price'}
-                          </p>
-                          <span className="text-[11px] text-blue-700 font-medium">+ Add</span>
-                        </div>
-                      </button>
-                    );
-                  })}
+              {savedRates.length > 0 && (
+                <div className="mt-4 pt-4 border-t border-slate-100">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-2.5">
+                    <p className="text-xs font-semibold text-slate-700">Quick-Pick from Saved Rates</p>
+                    <div className="relative sm:w-64">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <Input
+                        value={rateSearch}
+                        onChange={(e) => setRateSearch(e.target.value)}
+                        placeholder="Filter saved rates..."
+                        className="pl-9 pr-3 min-h-[34px] py-1 text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  {filteredRates.length === 0 ? (
+                    <p className="text-xs text-slate-500 py-2">No saved rates match "{rateSearch}".</p>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto pr-1">
+                      {filteredRates.map((it) => (
+                        <button
+                          key={it.key}
+                          type="button"
+                          onClick={() => addSavedRateToCart(it)}
+                          className="text-left p-2.5 rounded-lg border border-slate-200 hover:border-[#15803D] transition-colors cursor-pointer flex justify-between items-center gap-2"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-slate-900 truncate">{it.item_name}</p>
+                            <p className="text-[11px] text-slate-500 truncate">
+                              {it.category} · Per {it.unit}
+                            </p>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <p className="text-xs font-bold font-num text-slate-900">
+                              {it.rate > 0 ? formatINR(it.rate) : '₹0'}
+                            </p>
+                            <span className="text-[11px] text-[#15803D] font-semibold">+ Add</span>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
             </Panel>
 
             <Panel title={`2. Bill Line Items (${cart.length})`}>
               {cart.length === 0 ? (
-                <p className="text-xs text-slate-500 py-6 text-center">Select products above to build the hardware invoice.</p>
+                <p className="text-xs text-slate-500 py-6 text-center">
+                  Add a product above or tap a saved rate to build your bill.
+                </p>
               ) : (
                 <div className="overflow-x-auto border border-slate-200 rounded-lg">
                   <table className="w-full text-left text-xs border-collapse">
                     <thead className="bg-slate-50 border-b border-slate-200">
                       <tr>
-                        <th className="px-3 py-2 font-semibold text-slate-600">Item</th>
-                        <th className="px-3 py-2 font-semibold text-slate-600 w-24">Qty</th>
-                        <th className="px-3 py-2 font-semibold text-slate-600 w-28">
-                          Rate (₹) {user.role !== 'OWNER' && <span className="font-normal">(Locked)</span>}
-                        </th>
+                        <th className="px-2.5 py-2 font-semibold text-slate-600">Product</th>
+                        <th className="px-2 py-2 font-semibold text-slate-600 w-24">Unit</th>
+                        <th className="px-2 py-2 font-semibold text-slate-600 w-20">Qty</th>
+                        <th className="px-2 py-2 font-semibold text-slate-600 w-24">Rate (₹)</th>
                         {docType === 'GST Tax Invoice' && (
-                          <th className="px-3 py-2 font-semibold text-slate-600 w-20">GST %</th>
+                          <th className="px-2 py-2 font-semibold text-slate-600 w-18">GST %</th>
                         )}
-                        <th className="px-3 py-2 font-semibold text-slate-600 text-right">Amount</th>
-                        <th className="px-2 py-2 w-10" />
+                        <th className="px-2.5 py-2 font-semibold text-slate-600 text-right">Amount</th>
+                        <th className="px-2 py-2 w-9" />
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {cart.map((line, idx) => (
-                        <tr key={line.inventory_id}>
-                          <td className="px-3 py-2">
-                            <p className="font-medium text-slate-900">{line.item_name}</p>
-                            <p className="text-[11px] text-slate-500 font-num">
-                              {line.item_code} · Avail: {line.available_stock} {line.unit}
-                            </p>
+                        <tr key={line.line_key}>
+                          <td className="px-2.5 py-2 min-w-[150px]">
+                            <Input
+                              value={line.item_name}
+                              onChange={(e) =>
+                                setCart((prev) =>
+                                  prev.map((c, i) => (i === idx ? { ...c, item_name: e.target.value } : c))
+                                )
+                              }
+                              className="min-h-[32px] py-1 px-2 text-xs font-medium"
+                            />
                           </td>
-                          <td className="px-3 py-2">
+                          <td className="px-2 py-2">
+                            <Select
+                              value={QUICK_UNITS.includes(line.unit) ? line.unit : 'Pieces'}
+                              onChange={(e) =>
+                                setCart((prev) =>
+                                  prev.map((c, i) => (i === idx ? { ...c, unit: e.target.value } : c))
+                                )
+                              }
+                              className="min-h-[32px] py-1 px-1.5 text-xs"
+                            >
+                              {QUICK_UNITS.map((u) => (
+                                <option key={u} value={u}>
+                                  {u}
+                                </option>
+                              ))}
+                            </Select>
+                          </td>
+                          <td className="px-2 py-2">
                             <Input
                               type="number"
                               min="0.01"
                               step="any"
-                              max={line.available_stock}
                               value={line.qty}
                               onChange={(e) => {
                                 const q = Math.max(0.01, Number(e.target.value) || 0);
-                                setCart(cart.map((c, i) => (i === idx ? { ...c, qty: q } : c)));
+                                setCart((prev) => prev.map((c, i) => (i === idx ? { ...c, qty: q } : c)));
                               }}
                               className="min-h-[32px] py-1 px-2 text-xs font-num"
                             />
                           </td>
-                          <td className="px-3 py-2">
+                          <td className="px-2 py-2">
                             <Input
                               type="number"
                               min="0"
                               step="0.01"
                               value={line.applied_rate}
-                              disabled={user.role !== 'OWNER'}
                               onChange={(e) => {
                                 const r = Math.max(0, Number(e.target.value) || 0);
-                                setCart(cart.map((c, i) => (i === idx ? { ...c, applied_rate: r } : c)));
+                                setCart((prev) => prev.map((c, i) => (i === idx ? { ...c, applied_rate: r } : c)));
                               }}
                               className="min-h-[32px] py-1 px-2 text-xs font-num"
                             />
                           </td>
                           {docType === 'GST Tax Invoice' && (
-                            <td className="px-3 py-2">
+                            <td className="px-2 py-2">
                               <Input
                                 type="number"
                                 min="0"
@@ -641,20 +873,21 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
                                 value={line.gst_rate}
                                 onChange={(e) => {
                                   const g = Math.max(0, Number(e.target.value) || 0);
-                                  setCart(cart.map((c, i) => (i === idx ? { ...c, gst_rate: g } : c)));
+                                  setCart((prev) => prev.map((c, i) => (i === idx ? { ...c, gst_rate: g } : c)));
                                 }}
                                 className="min-h-[32px] py-1 px-2 text-xs font-num"
                               />
                             </td>
                           )}
-                          <td className="px-3 py-2 text-right font-num font-semibold">
+                          <td className="px-2.5 py-2 text-right font-num font-semibold whitespace-nowrap">
                             {formatINR(line.qty * line.applied_rate)}
                           </td>
                           <td className="px-2 py-2 text-center">
                             <button
                               type="button"
-                              onClick={() => setCart(cart.filter((_, i) => i !== idx))}
+                              onClick={() => setCart((prev) => prev.filter((_, i) => i !== idx))}
                               className="p-1 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                              aria-label={`Remove ${line.item_name}`}
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -669,7 +902,7 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
           </div>
 
           {/* Right Column: Customer, Document Type, Payment & Summary */}
-          <Panel title="3. Invoice & Checkout">
+          <Panel title="3. Bill & Send">
             <div className="space-y-3.5">
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
@@ -696,7 +929,7 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
               )}
 
               <div>
-                <FieldLabel>Existing Customer (Optional — leave blank for Walk-in)</FieldLabel>
+                <FieldLabel>Existing Customer (Optional)</FieldLabel>
                 <Select
                   value={customerId}
                   onChange={(e) => {
@@ -717,7 +950,9 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
                 >
                   <option value="">Walk-in Customer</option>
                   {customers.map((c) => (
-                    <option key={c.id} value={c.id}>{c.name} ({c.mobile})</option>
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.mobile})
+                    </option>
                   ))}
                 </Select>
               </div>
@@ -728,8 +963,8 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
                   <Input value={customerName} onChange={(e) => setCustomerName(e.target.value)} placeholder="Walk-in Customer" />
                 </div>
                 <div>
-                  <FieldLabel>Phone</FieldLabel>
-                  <Input value={customerPhone} onChange={(e) => setCustomerPhone(e.target.value)} placeholder="+91" />
+                  <FieldLabel>WhatsApp / Phone</FieldLabel>
+                  <Input value={customerPhone} onChange={(e) => setCustomerPhone(e.target.value)} placeholder="10-digit mobile" />
                 </div>
               </div>
 
@@ -756,7 +991,9 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
                   <FieldLabel>Payment Method</FieldLabel>
                   <Select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>
                     {(settings.paymentMethods || ['Cash', 'UPI', 'Bank Transfer', 'Cheque']).map((m) => (
-                      <option key={m} value={m}>{m}</option>
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
                     ))}
                   </Select>
                 </div>
@@ -764,7 +1001,10 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
 
               <div>
                 <FieldLabel>Payment Status</FieldLabel>
-                <Select value={paymentStatus} onChange={(e) => setPaymentStatus(e.target.value as 'Fully Paid' | 'Partially Paid' | 'Credit Sale')}>
+                <Select
+                  value={paymentStatus}
+                  onChange={(e) => setPaymentStatus(e.target.value as 'Fully Paid' | 'Partially Paid' | 'Credit Sale')}
+                >
                   <option value="Fully Paid">Fully Paid</option>
                   <option value="Partially Paid">Partially Paid</option>
                   <option value="Credit Sale">Credit Sale</option>
@@ -819,44 +1059,135 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2 pt-1">
+              <div className="space-y-2 pt-1">
                 <Button
                   type="button"
-                  variant="secondary"
+                  variant="success"
                   className="w-full"
-                  onClick={() => handleGenerateInvoice(false)}
+                  onClick={() => handleGenerateInvoice('whatsapp')}
                   disabled={submitting || cart.length === 0}
                 >
-                  <Save className="w-3.5 h-3.5" />
-                  {submitting ? 'Saving...' : 'Save Bill'}
+                  <MessageCircle className="w-4 h-4" />
+                  {submitting ? 'Saving...' : 'Save & Send on WhatsApp'}
                 </Button>
-                <Button
-                  type="button"
-                  className="w-full"
-                  onClick={() => handleGenerateInvoice(true)}
-                  disabled={submitting || cart.length === 0}
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  {submitting ? 'Saving...' : 'Save & PDF'}
-                </Button>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    className="w-full"
+                    onClick={() => handleGenerateInvoice('save')}
+                    disabled={submitting || cart.length === 0}
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    Save Bill
+                  </Button>
+                  <Button
+                    type="button"
+                    className="w-full"
+                    onClick={() => handleGenerateInvoice('pdf')}
+                    disabled={submitting || cart.length === 0}
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Save &amp; PDF
+                  </Button>
+                </div>
               </div>
             </div>
           </Panel>
         </div>
       ) : (
-        <Panel title="Hardware & Material Sales History" subtitle="All invoices, payment statuses, and PDF downloads.">
+        <Panel
+          title="Hardware & Material Sales History"
+          subtitle="Download PDF bills, send bills directly to customer WhatsApp, or record due payments."
+        >
           <DataTable
             data={sales}
             columns={historyCols}
-            searchPlaceholder="Search by invoice no, customer, status..."
+            searchPlaceholder="Search by bill no, customer, phone, status..."
             emptyTitle="No hardware sales yet"
-            emptyDescription="Generate a Cash Bill or GST Tax Invoice from Quick Counter Billing."
+            emptyDescription="Add products in Quick Counter Billing to create and send a bill."
           />
         </Panel>
       )}
 
+      {/* Send Bill PDF & Message on WhatsApp Modal */}
+      <Modal
+        open={Boolean(whatsappSale)}
+        onClose={() => setWhatsappSale(null)}
+        title={`Send Bill & PDF on WhatsApp · ${String(whatsappSale?.invoice_no || '')}`}
+        subtitle="Share the branded Unique Aluminium PDF invoice together with the customer message directly on WhatsApp."
+        maxWidth="max-w-lg"
+      >
+        {whatsappSale && (
+          <div className="space-y-3.5">
+            <div>
+              <FieldLabel>Customer WhatsApp Number (10-digit Indian number auto-adds +91)</FieldLabel>
+              <Input
+                value={waPhone}
+                onChange={(e) => setWaPhone(e.target.value)}
+                placeholder="e.g., 9876543210 (leave blank to pick contact in WhatsApp)"
+                className="font-num"
+              />
+            </div>
+
+            <div>
+              <FieldLabel>Customer Message (Editable)</FieldLabel>
+              <textarea
+                rows={10}
+                value={waMessage}
+                onChange={(e) => setWaMessage(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 bg-slate-50/60 px-3 py-2 text-xs font-sans leading-relaxed text-slate-800 focus:border-[#15803D] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#15803D]/15"
+              />
+            </div>
+
+            <div className="space-y-2 pt-1">
+              <a
+                href={buildWhatsAppUrl(waPhone, waMessage)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-[#15803D] hover:bg-[#166534] text-white font-medium text-sm px-4 py-2.5 min-h-[42px] transition-colors"
+              >
+                <MessageCircle className="w-4 h-4" />
+                Open Customer Chat in WhatsApp
+              </a>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <Button type="button" variant="primary" className="w-full" onClick={handleSharePdfOnMobile}>
+                  <Share2 className="w-3.5 h-3.5" />
+                  Share PDF + Msg
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="w-full"
+                  onClick={() => {
+                    downloadHardwareInvoicePdf(whatsappSale, settings);
+                    onNotify('Branded PDF bill downloaded.');
+                  }}
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Download PDF
+                </Button>
+                <Button type="button" variant="secondary" className="w-full" onClick={handleCopyWhatsAppText}>
+                  {waCopied ? <Check className="w-3.5 h-3.5 text-[#15803D]" /> : <Copy className="w-3.5 h-3.5" />}
+                  {waCopied ? 'Copied' : 'Copy Message'}
+                </Button>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                On mobile, tap <strong>Share PDF + Msg</strong> to attach the branded PDF straight into WhatsApp. On computer, tap <strong>Download PDF</strong> and drop it into the opened WhatsApp chat.
+              </p>
+            </div>
+          </div>
+        )}
+      </Modal>
+
       {/* Collect Partial/Credit Payment Modal */}
-      <Modal open={Boolean(paySale)} onClose={() => setPaySale(null)} title={`Record Payment · ${String(paySale?.invoice_no || '')}`} maxWidth="max-w-md">
+      <Modal
+        open={Boolean(paySale)}
+        onClose={() => setPaySale(null)}
+        title={`Record Payment · ${String(paySale?.invoice_no || '')}`}
+        maxWidth="max-w-md"
+      >
         <form onSubmit={handleCollectDue} className="space-y-3.5">
           <div>
             <FieldLabel required>Amount Received (₹)</FieldLabel>
@@ -866,7 +1197,9 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
             <FieldLabel required>Payment Method</FieldLabel>
             <Select value={payMethod} onChange={(e) => setPayMethod(e.target.value)}>
               {(settings.paymentMethods || ['Cash', 'UPI', 'Bank Transfer', 'Cheque']).map((m) => (
-                <option key={m} value={m}>{m}</option>
+                <option key={m} value={m}>
+                  {m}
+                </option>
               ))}
             </Select>
           </div>
@@ -875,8 +1208,12 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
             <Input value={payRef} onChange={(e) => setPayRef(e.target.value)} />
           </div>
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={() => setPaySale(null)}>Cancel</Button>
-            <Button type="submit" disabled={submitting}>{submitting ? 'Saving...' : 'Save Payment'}</Button>
+            <Button type="button" variant="secondary" onClick={() => setPaySale(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? 'Saving...' : 'Save Payment'}
+            </Button>
           </div>
         </form>
       </Modal>
@@ -886,7 +1223,7 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
         open={Boolean(returnSale)}
         onClose={() => setReturnSale(null)}
         title={`Return Products · ${String(returnSale?.invoice_no || '')}`}
-        subtitle="Select the product(s) and units returned. Bill amount and cash collections will decrease, and returned units will be added back to inventory."
+        subtitle="Select the product(s) and quantities returned. Bill total and collections will adjust automatically."
         maxWidth="max-w-xl"
       >
         <form onSubmit={handleSubmitReturn} className="space-y-4">
@@ -909,7 +1246,6 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
                       <tr key={line.id}>
                         <td className="px-3 py-2">
                           <p className="font-medium text-slate-900">{line.item_name}</p>
-                          <p className="text-[11px] text-slate-500 font-num">{line.item_code}</p>
                         </td>
                         <td className="px-3 py-2 text-right font-num whitespace-nowrap">
                           {soldQty} {line.unit}
@@ -963,10 +1299,6 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
 
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-1.5 text-xs font-num">
             <div className="flex justify-between text-slate-600">
-              <span>Stock Returning to Inventory</span>
-              <span className="font-semibold text-emerald-700">+{returnPreview.totalUnits} units</span>
-            </div>
-            <div className="flex justify-between text-slate-600">
               <span>Amount Deducted from Bill</span>
               <span className="font-semibold text-red-700">-{formatINR(returnPreview.creditAmount)}</span>
             </div>
@@ -1000,9 +1332,9 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
 
       <ConfirmDialog
         open={Boolean(cancelSale)}
-        title="Cancel Hardware Invoice & Reverse Stock?"
-        message={`This will mark ${String(cancelSale?.invoice_no || '')} as Cancelled, restore sold quantities to Inventory, and remove all linked payment cash flows.`}
-        confirmLabel="Cancel Invoice & Restore Stock"
+        title="Cancel Hardware Bill?"
+        message={`This will mark ${String(cancelSale?.invoice_no || '')} as Cancelled and remove linked payment cash flows.`}
+        confirmLabel="Cancel Bill"
         danger
         loading={submitting}
         onCancel={() => setCancelSale(null)}
@@ -1012,7 +1344,7 @@ export function HardwareSalesModule({ user, settings, onNotify }: HardwareSalesM
       <ConfirmDialog
         open={Boolean(deleteSale)}
         title="Delete Hardware Sale Permanently?"
-        message={`Delete ${String(deleteSale?.invoice_no || '')} permanently? This removes all linked payments and cash flows from Dashboard, Income, and Reports, and restores any remaining active stock to Inventory.`}
+        message={`Delete ${String(deleteSale?.invoice_no || '')} permanently? This removes all linked payments and cash flows from Dashboard, Income, and Reports.`}
         confirmLabel="Delete Sale"
         danger
         loading={submitting}

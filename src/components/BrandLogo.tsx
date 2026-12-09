@@ -1,5 +1,3 @@
-import React from 'react';
-
 interface BrandMarkProps {
   className?: string;
   theme?: 'light' | 'dark';

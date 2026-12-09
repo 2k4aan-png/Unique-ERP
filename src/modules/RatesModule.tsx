@@ -31,7 +31,25 @@ interface RatesModuleProps {
   onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }
 
-type RateUnitType = 'Square Feet' | 'Pieces';
+type RateUnitType = 'Pieces' | 'Square Feet' | 'Roll' | 'Meter' | 'Pair' | 'Kg';
+
+const RATE_UNITS: Array<{
+  value: RateUnitType;
+  label: string;
+  short: string;
+  hint: string;
+}> = [
+  { value: 'Pieces', label: 'Per Piece', short: 'pc', hint: 'Hardware / Fittings' },
+  { value: 'Square Feet', label: 'Per Sq.Ft', short: 'sq.ft', hint: 'Windows / Glass' },
+  { value: 'Roll', label: 'Per Roll', short: 'roll', hint: 'Mesh / Rubber / Gasket' },
+  { value: 'Meter', label: 'Per Meter', short: 'mtr', hint: 'Sections / Channels / Strips' },
+  { value: 'Pair', label: 'Per Pair', short: 'pair', hint: 'Hinges / Handles / Rollers' },
+  { value: 'Kg', label: 'Per Kg', short: 'kg', hint: 'Aluminium / Extrusions / Screws' },
+];
+
+function getUnitMeta(unit: RateUnitType) {
+  return RATE_UNITS.find((u) => u.value === unit) || RATE_UNITS[0];
+}
 
 interface UnifiedRateRow {
   id: string;
@@ -71,11 +89,23 @@ const RATE_CATEGORIES = [
 function classifyUnit(rawUnit: string | undefined, fallback: RateUnitType = 'Pieces'): RateUnitType {
   const u = String(rawUnit || '').trim().toLowerCase();
   if (!u) return fallback;
-  if (u.includes('sq') || u.includes('sft') || u.includes('ft')) return 'Square Feet';
-  if (u.includes('pc') || u.includes('piece') || u.includes('no') || u.includes('unit') || u.includes('set') || u.includes('pair')) {
+  if (u.includes('sq') || u.includes('sft')) return 'Square Feet';
+  if (u.includes('roll') || u.includes('role')) return 'Roll';
+  if (u === 'm' || u.includes('mtr') || u.includes('meter') || u.includes('metre')) return 'Meter';
+  if (u.includes('pair') || u === 'pr' || u === 'prs') return 'Pair';
+  if (u.includes('kg') || u.includes('kilo')) return 'Kg';
+  if (u.includes('pc') || u.includes('piece') || u === 'no' || u === 'nos' || u === 'unit' || u.includes('set')) {
     return 'Pieces';
   }
   return fallback;
+}
+
+function isUnitKeyword(raw: string | undefined): boolean {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return false;
+  return /^(per\s*)?(sq\.?\s*ft|sqft|sft|square\s*feet|pc|pcs|piece|pieces|no|nos|roll|rolls|role|roles|mtr|mtrs|meter|meters|metre|metres|m|pair|pairs|pr|prs|kg|kgs|kilo|kilogram|kilograms|set|sets)$/i.test(
+    s
+  );
 }
 
 function cleanNumberCell(raw: unknown): string {
@@ -122,8 +152,9 @@ function parsePastedText(
     } else if (line.includes('|')) {
       parts = line.split('|').map((p) => p.trim());
     } else {
-      // Handle "Item Name - 120" or "Item Name 120"
-      const m = line.match(/^(.+?)(?:\s*[-:=]\s*|\s+₹?\s*)(\d+(?:\.\d+)?)\s*(sq\.?ft|sft|pc|pcs|piece|pieces)?$/i);
+      const m = line.match(
+        /^(.+?)(?:\s*[-:=]\s*|\s+₹?\s*)(\d+(?:\.\d+)?)\s*(sq\.?ft|sft|pc|pcs|piece|pieces|roll|role|mtr|meter|pair|kg)?$/i
+      );
       if (m) {
         parts = [m[1].trim(), m[2].trim(), m[3]?.trim() || ''];
       } else {
@@ -140,13 +171,11 @@ function parsePastedText(
     let category = defaultCategory;
     let notes = '';
 
-    // Smart column detection for 2..6 columns
     if (parts.length === 2) {
       rate = cleanNumberCell(parts[1]);
     } else if (parts.length >= 3) {
-      // Check if col 1 is a unit (e.g. "Pieces" / "Sq.Ft") or a number (selling rate)
       const col1Num = cleanNumberCell(parts[1]);
-      if (col1Num === '' && /sq|sft|ft|pc|piece|no|set/i.test(parts[1])) {
+      if (col1Num === '' && isUnitKeyword(parts[1])) {
         unitType = classifyUnit(parts[1], defaultUnit);
         rate = cleanNumberCell(parts[2]);
         costRate = cleanNumberCell(parts[3]);
@@ -186,7 +215,7 @@ function parsePastedText(
 
 export function RatesModule({ onNotify }: RatesModuleProps) {
   const [viewMode, setViewMode] = useState<'list' | 'bulk'>('list');
-  const [unitFilter, setUnitFilter] = useState<'all' | 'Square Feet' | 'Pieces'>('all');
+  const [unitFilter, setUnitFilter] = useState<'all' | RateUnitType>('all');
   const [rates, setRates] = useState<UnifiedRateRow[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -236,7 +265,7 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
             name: it.item_name || '',
             category: it.category || 'Hardware & Fittings',
             unitType,
-            unitLabel: unitType === 'Square Feet' ? 'Per Sq.Ft' : 'Per Piece',
+            unitLabel: getUnitMeta(unitType).label,
             rate: it.selling_price || '',
             costRate: it.cost_price || '',
             gstRate: it.gst_rate || '18',
@@ -280,10 +309,19 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
     [rates]
   );
 
-  const counts = useMemo(() => {
-    const sqft = rates.filter((r) => r.unitType === 'Square Feet').length;
-    const pcs = rates.filter((r) => r.unitType === 'Pieces').length;
-    return { total: rates.length, sqft, pcs };
+  const unitCounts = useMemo(() => {
+    const map: Record<RateUnitType, number> = {
+      Pieces: 0,
+      'Square Feet': 0,
+      Roll: 0,
+      Meter: 0,
+      Pair: 0,
+      Kg: 0,
+    };
+    for (const r of rates) {
+      map[r.unitType] = (map[r.unitType] || 0) + 1;
+    }
+    return { total: rates.length, byUnit: map };
   }, [rates]);
 
   const filteredRates = useMemo(() => {
@@ -297,7 +335,7 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
   );
 
   const openBulkMode = () => {
-    const u: RateUnitType = unitFilter === 'Square Feet' ? 'Square Feet' : 'Pieces';
+    const u: RateUnitType = unitFilter === 'all' ? 'Pieces' : unitFilter;
     const cat = u === 'Square Feet' ? 'uPVC Window' : 'Hardware & Fittings';
     setDefaultUnit(u);
     setDefaultCategory(cat);
@@ -387,7 +425,7 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
             active: true,
           },
         });
-        onNotify(`Saved "${form.name.trim()}" (${form.unitType === 'Square Feet' ? 'Per Sq.Ft' : 'Per Piece'}).`);
+        onNotify(`Saved "${form.name.trim()}" (${getUnitMeta(form.unitType).label}).`);
       }
       setShowModal(false);
       setEditingRow(null);
@@ -459,7 +497,43 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
         'Cost Rate': 30,
         Category: 'Hardware & Fittings',
         GST: 18,
-        Notes: 'Standard sliding window roller',
+        Notes: 'Standard sliding roller',
+      },
+      {
+        'Product Name': 'EPDM Rubber Gasket',
+        Unit: 'Roll',
+        'Selling Rate': 450,
+        'Cost Rate': 340,
+        Category: 'Accessories',
+        GST: 18,
+        Notes: '50 mtr roll',
+      },
+      {
+        'Product Name': 'Wool Pile Brush Strip',
+        Unit: 'Meter',
+        'Selling Rate': 12,
+        'Cost Rate': 8,
+        Category: 'Accessories',
+        GST: 18,
+        Notes: '5x6mm weather strip',
+      },
+      {
+        'Product Name': 'SS Friction Stay Hinge 12"',
+        Unit: 'Pair',
+        'Selling Rate': 220,
+        'Cost Rate': 160,
+        Category: 'Hardware & Fittings',
+        GST: 18,
+        Notes: 'SS-304 pair',
+      },
+      {
+        'Product Name': 'Aluminium 3-Track Section',
+        Unit: 'Kg',
+        'Selling Rate': 310,
+        'Cost Rate': 260,
+        Category: 'Profile & Section',
+        GST: 18,
+        Notes: 'Powder coated white',
       },
       {
         'Product Name': 'uPVC 3-Track Sliding Window',
@@ -468,7 +542,7 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
         'Cost Rate': 380,
         Category: 'uPVC Window',
         GST: 18,
-        Notes: 'With 5mm toughened glass & mosquito mesh',
+        Notes: 'With 5mm toughened glass',
       },
     ];
     const ws = XLSX.utils.json_to_sheet(sampleRows);
@@ -479,12 +553,12 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
       { wch: 12 },
       { wch: 22 },
       { wch: 8 },
-      { wch: 32 },
+      { wch: 30 },
     ];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Rates');
     XLSX.writeFile(wb, 'Unique_Rates_Template.xlsx');
-    onNotify('Downloaded Unique_Rates_Template.xlsx');
+    onNotify('Downloaded Unique_Rates_Template.xlsx with examples for all units.');
   };
 
   const handleExcelFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -530,19 +604,15 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
 
           const rawRate = findVal([/selling/i, /sale\s*price/i, /rate/i, /^price$/i, /mrp/i, /sq\.?ft/i]);
           const rawCost = findVal([/cost/i, /purchase/i, /buy/i]);
-          const rawUnit = findVal([/unit/i, /uom/i, /basis/i]);
-          const rawCat = findVal([/category/i, /group/i, /type/i, /material/i]);
+          const rawUnit = findVal([/unit/i, /uom/i, /basis/i, /^per$/i]);
+          const rawCat = findVal([/category/i, /group/i, /type/i]);
           const rawGst = findVal([/gst/i, /tax/i]);
           const rawNotes = findVal([/note/i, /remark/i, /spec/i, /detail/i]);
 
           const unitType = classifyUnit(rawUnit, sheetDefaultUnit);
           const matchedCat =
             RATE_CATEGORIES.find((c) => c.toLowerCase() === rawCat.toLowerCase()) ||
-            (rawCat && rawCat.toLowerCase() !== name.toLowerCase() && rawCat.length <= 28
-              ? rawCat
-              : unitType === 'Square Feet'
-              ? 'uPVC Window'
-              : defaultCategory);
+            (unitType === 'Square Feet' ? 'uPVC Window' : defaultCategory);
 
           imported.push({
             key: `xls_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -550,7 +620,7 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
             unitType,
             rate: cleanNumberCell(rawRate),
             costRate: cleanNumberCell(rawCost),
-            category: RATE_CATEGORIES.includes(matchedCat) ? matchedCat : defaultCategory,
+            category: matchedCat,
             gstRate: cleanNumberCell(rawGst) || '18',
             notes: rawNotes,
           });
@@ -559,7 +629,7 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
 
       if (imported.length === 0) {
         onNotify(
-          'Could not find product rows in that file. Make sure columns include "Product Name" and "Selling Rate" (or download the Excel template).',
+          'Could not find product rows in that file. Make sure columns include "Product Name", "Unit", and "Selling Rate" (or download the Excel template).',
           'error'
         );
         return;
@@ -578,7 +648,7 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
   const handleLoadPasted = () => {
     const parsed = parsePastedText(pasteText, defaultUnit, defaultCategory);
     if (parsed.length === 0) {
-      onNotify('Paste at least one line with a product name and rate (e.g., Double Wheel, 40).', 'error');
+      onNotify('Paste at least one line with a product name and rate (e.g., Rubber Gasket, Roll, 450).', 'error');
       return;
     }
     setDraftRows((prev) => {
@@ -662,7 +732,7 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
           <p className="font-semibold text-slate-900">
             {row.original.rate ? formatINR(row.original.rate) : 'Not set'}
             <span className="text-slate-400 font-normal ml-1">
-              / {row.original.unitType === 'Square Feet' ? 'sq.ft' : 'pc'}
+              / {getUnitMeta(row.original.unitType).short}
             </span>
           </p>
           {row.original.costRate && (
@@ -716,7 +786,7 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <Button variant="secondary" size="sm" onClick={() => setViewMode('list')}>
             <ArrowLeft className="w-3.5 h-3.5" />
-            Back to Saved Rates ({counts.total})
+            Back to Saved Rates ({unitCounts.total})
           </Button>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -747,7 +817,7 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
         {showPasteBox && (
           <Panel
             title="Paste Rows from Excel, Google Sheets, or Notes"
-            subtitle="Copy rows directly from Excel (Product Name, Rate — or Name, Unit, Rate, Cost) and paste below."
+            subtitle="Copy rows from Excel (Product Name, Unit, Selling Rate, Cost Rate) and paste below."
             action={
               <button
                 type="button"
@@ -764,12 +834,12 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
                 rows={5}
                 value={pasteText}
                 onChange={(e) => setPasteText(e.target.value)}
-                placeholder={`Example (one item per line):\nDouble Wheel, 40\nTouch Lock, 120\nHandle Set, 180\n3-Track uPVC Window, Sq.Ft, 520`}
+                placeholder={`Example (one item per line):\nEPDM Gasket, Roll, 450\nWool Pile Strip, Meter, 12\nFriction Stay 12", Pair, 220\nAluminium 3-Track Section, Kg, 310\nDouble Wheel, Pieces, 40`}
                 className="font-mono text-xs"
               />
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-[11px] text-slate-500">
-                  Works with Excel copy-paste (tabs), commas, or dashes like <span className="font-mono">Handle - 180</span>.
+                  Units accepted: <span className="font-mono">Pieces</span>, <span className="font-mono">Sq.Ft</span>, <span className="font-mono">Roll</span>, <span className="font-mono">Meter</span> (or <span className="font-mono">Mtr</span>), <span className="font-mono">Pair</span>, <span className="font-mono">Kg</span>.
                 </p>
                 <Button size="sm" onClick={handleLoadPasted}>
                   Load into Grid
@@ -806,8 +876,11 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
                   applyDefaultsToBlankRows(nextU, defaultCategory);
                 }}
               >
-                <option value="Pieces">Per Piece (Hardware / Fittings)</option>
-                <option value="Square Feet">Per Sq.Ft (Windows / Glass)</option>
+                {RATE_UNITS.map((u) => (
+                  <option key={u.value} value={u.value}>
+                    {u.label} ({u.hint})
+                  </option>
+                ))}
               </Select>
             </div>
             <div>
@@ -869,7 +942,7 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
                             value={row.name}
                             onChange={(e) => updateDraft(row.key, { name: e.target.value })}
                             onKeyDown={(e) => handleRowKeyDown(e, idx)}
-                            placeholder="e.g., Double Wheel Roller"
+                            placeholder="e.g., EPDM Rubber Gasket"
                             className="min-h-[34px] py-1 px-2.5 text-xs"
                           />
                           {isExisting && updateExisting && (
@@ -886,8 +959,11 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
                             }
                             className="min-h-[34px] py-1 px-2 text-xs"
                           >
-                            <option value="Pieces">Per Piece</option>
-                            <option value="Square Feet">Per Sq.Ft</option>
+                            {RATE_UNITS.map((u) => (
+                              <option key={u.value} value={u.value}>
+                                {u.label}
+                              </option>
+                            ))}
                           </Select>
                         </td>
                         <td className="px-1.5 py-1.5">
@@ -1014,29 +1090,36 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
   return (
     <div className="space-y-4 sm:space-y-5">
       {/* Filter Bar + Actions */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div className="inline-flex p-1 bg-slate-200/70 rounded-lg self-start">
-          {[
-            { id: 'all' as const, label: `All Rates (${counts.total})` },
-            { id: 'Square Feet' as const, label: `Per Sq.Ft (${counts.sqft})` },
-            { id: 'Pieces' as const, label: `Per Piece (${counts.pcs})` },
-          ].map((tab) => (
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+        <div className="inline-flex p-1 bg-slate-200/70 rounded-lg max-w-full overflow-x-auto no-scrollbar">
+          <button
+            type="button"
+            onClick={() => setUnitFilter('all')}
+            className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+              unitFilter === 'all'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            All ({unitCounts.total})
+          </button>
+          {RATE_UNITS.map((u) => (
             <button
-              key={tab.id}
+              key={u.value}
               type="button"
-              onClick={() => setUnitFilter(tab.id)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                unitFilter === tab.id
+              onClick={() => setUnitFilter(u.value)}
+              className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                unitFilter === u.value
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              {tab.label}
+              {u.label} ({unitCounts.byUnit[u.value] || 0})
             </button>
           ))}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <Button variant="success" size="sm" onClick={openBulkMode}>
             <Layers className="w-3.5 h-3.5" />
             Bulk Add / Import Excel
@@ -1044,7 +1127,7 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
           <Button
             variant="secondary"
             size="sm"
-            onClick={() => openAddModal(unitFilter === 'Square Feet' ? 'Square Feet' : 'Pieces')}
+            onClick={() => openAddModal(unitFilter === 'all' ? 'Pieces' : unitFilter)}
           >
             <Plus className="w-3.5 h-3.5" />
             Add Single Rate
@@ -1054,7 +1137,7 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
 
       <Panel
         title="Material & Product Rate List"
-        subtitle="Save standard selling rates in Per Sq.Ft or Per Piece. Use Bulk Add / Import Excel to enter dozens of products at once."
+        subtitle="Save standard selling rates by Piece, Sq.Ft, Roll, Meter, Pair, or Kg. Use Bulk Add / Import Excel to enter many products at once."
       >
         {loading ? (
           <div className="py-10 text-center text-xs text-slate-500">Loading saved rates...</div>
@@ -1063,7 +1146,7 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
             data={filteredRates}
             columns={columns}
             searchPlaceholder="Search material name, category, or notes..."
-            emptyTitle="No rates saved yet"
+            emptyTitle="No rates saved in this unit yet"
             emptyDescription="Use Bulk Add / Import Excel to enter multiple product rates at once, or add a single rate."
             emptyAction={
               <div className="flex flex-wrap items-center justify-center gap-2">
@@ -1071,7 +1154,11 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
                   <Layers className="w-3.5 h-3.5" />
                   Bulk Add / Import Excel
                 </Button>
-                <Button variant="secondary" size="sm" onClick={() => openAddModal('Pieces')}>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => openAddModal(unitFilter === 'all' ? 'Pieces' : unitFilter)}
+                >
                   <Plus className="w-3.5 h-3.5" />
                   Add Single Rate
                 </Button>
@@ -1098,7 +1185,7 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
             <Input
               value={form.name}
               onChange={(e) => setForm({ ...form, name: e.target.value })}
-              placeholder="e.g., uPVC 3-Track Sliding Window, Concealed Lock, Toughened Glass 8mm"
+              placeholder="e.g., EPDM Rubber Gasket, SS Friction Stay, Aluminium 3-Track Section"
               required
             />
           </div>
@@ -1111,8 +1198,11 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
                 onChange={(e) => setForm({ ...form, unitType: e.target.value as RateUnitType })}
                 disabled={editingRow?.source === 'window_rate'}
               >
-                <option value="Pieces">Per Piece</option>
-                <option value="Square Feet">Per Sq.Ft</option>
+                {RATE_UNITS.map((u) => (
+                  <option key={u.value} value={u.value}>
+                    {u.label}
+                  </option>
+                ))}
               </Select>
             </div>
             <div>
@@ -1133,7 +1223,7 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             <div>
               <FieldLabel required>
-                Selling Rate (₹ / {form.unitType === 'Square Feet' ? 'Sq.Ft' : 'Piece'})
+                Selling Rate (₹ / {getUnitMeta(form.unitType).short})
               </FieldLabel>
               <Input
                 type="number"
@@ -1182,7 +1272,7 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
             <Input
               value={form.notes}
               onChange={(e) => setForm({ ...form, notes: e.target.value })}
-              placeholder="e.g., With mesh, white profile, SS-304"
+              placeholder="e.g., 50 mtr roll, SS-304, powder coated white"
             />
           </div>
 

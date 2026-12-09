@@ -2,6 +2,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
 import { BusinessSettings, formatDateDDMMYYYY, formatINR } from '../../shared/types';
+import { createCompactHardwareBillDoc, getCompactHardwareBillFileName } from '../../shared/billPdf';
 
 // ---------- BRAND PALETTE (UNIQUE ALUMINIUM & INTERIORS — SINCE 1996) ----------
 
@@ -844,98 +845,23 @@ function renderFormalUniqueBillPdf(
   doc.save(safeName);
 }
 
-// ---------- HARDWARE SALES INVOICE / BILL PDF ----------
-
-function buildHardwareInvoiceSpec(
-  sale: Record<string, unknown> & { items?: Array<Record<string, string>> }
-): FormalBillSpec {
-  const items = Array.isArray(sale.items) ? sale.items : [];
-  const rows: FormalBillRow[] = items.map((it, idx) => ({
-    slNo: String(idx + 1),
-    title: it.item_name || 'Hardware Item',
-    subtitle: [
-      it.item_code ? `Code: ${it.item_code}` : '',
-      Number(it.gst_rate || 0) > 0 ? `GST: ${it.gst_rate}%` : '',
-    ]
-      .filter(Boolean)
-      .join(' · '),
-    qty: `${it.qty || '0'} ${it.unit || ''}`.trim(),
-    rate: formatAmountPdf(it.applied_rate || 0),
-    amount: Number(it.line_total || 0),
-  }));
-
-  const subtotal = Number(sale.subtotal || 0);
-  const discount = Number(sale.discount_amount || 0);
-  const cgst = Number(sale.cgst || 0);
-  const sgst = Number(sale.sgst || 0);
-  const igst = Number(sale.igst || 0);
-  const grandTotal = Number(sale.grand_total || 0);
-  const paid = Number(sale.paid_amount || 0);
-  const balance = Math.max(0, Number(sale.outstanding_amount ?? grandTotal - paid));
-  const computedSum = subtotal - discount + cgst + sgst + igst;
-  const roundOff = Number((grandTotal - computedSum).toFixed(2));
-
-  const totals: FormalBillTotalLine[] = [{ label: 'Subtotal', amount: subtotal }];
-  if (discount > 0) totals.push({ label: 'Discount', amount: -discount });
-  if (cgst > 0) totals.push({ label: 'CGST', amount: cgst });
-  if (sgst > 0) totals.push({ label: 'SGST', amount: sgst });
-  if (igst > 0) totals.push({ label: 'IGST', amount: igst });
-  if (Math.abs(roundOff) > 0.001) {
-    totals.push({ label: 'Round Off', amount: roundOff, showPlus: true });
-  }
-  totals.push({ label: 'GRAND TOTAL', amount: grandTotal, bold: true, highlight: 'grand' });
-  if (paid > 0) {
-    totals.push({ label: 'Amount Paid', amount: paid, highlight: 'paid' });
-  }
-  totals.push({ label: 'BALANCE DUE', amount: balance, bold: true, highlight: 'balance' });
-
-  const isPaid = balance < 0.01;
-  return {
-    docTitle: String(sale.doc_type || 'CASH BILL').toUpperCase(),
-    partyName: String(sale.customer_name || 'Walk-in Customer'),
-    partyPhone: String(sale.customer_phone || ''),
-    partyGstin: String(sale.customer_gstin || ''),
-    statusTag: {
-      label: isPaid ? 'Paid in Full' : `Balance Rs. ${formatAmountPdf(balance)}`,
-      paid: isPaid,
-    },
-    metaRows: [
-      { label: 'Bill No.', value: String(sale.invoice_no || '-'), highlight: true },
-      { label: 'Date', value: formatDateDDMMMYYYY(String(sale.sale_date || '')) },
-      { label: 'Payment', value: String(sale.payment_method || sale.payment_status || '-') },
-    ],
-    rows:
-      rows.length > 0
-        ? rows
-        : [
-            {
-              slNo: '1',
-              title: 'Hardware & Architectural Material Supply',
-              qty: '1 Lot',
-              rate: formatAmountPdf(grandTotal),
-              amount: grandTotal,
-            },
-          ],
-    footnoteLines: sale.notes ? [`Notes: ${String(sale.notes)}`] : undefined,
-    totals,
-    wordsAmount: grandTotal,
-    showBankDetails: true,
-    fileName: `Unique_Bill_${String(sale.invoice_no || 'Invoice')}.pdf`,
-  };
-}
+// ---------- HARDWARE SALES COMPACT BILL PDF ----------
 
 export function downloadHardwareInvoicePdf(
   sale: Record<string, unknown> & { items?: Array<Record<string, string>> },
   settings: BusinessSettings
 ) {
-  renderFormalUniqueBillPdf(buildHardwareInvoiceSpec(sale), settings, 'download');
+  const doc = createCompactHardwareBillDoc(sale, settings);
+  doc.save(getCompactHardwareBillFileName(sale));
 }
 
 export function buildHardwareInvoicePdfFile(
   sale: Record<string, unknown> & { items?: Array<Record<string, string>> },
   settings: BusinessSettings
 ): File {
-  return renderFormalUniqueBillPdf(buildHardwareInvoiceSpec(sale), settings, 'file') as File;
+  const doc = createCompactHardwareBillDoc(sale, settings);
+  const blob = doc.output('blob');
+  return new File([blob], getCompactHardwareBillFileName(sale), { type: 'application/pdf' });
 }
 
 // ---------- PAYMENT RECEIPT PDF ----------

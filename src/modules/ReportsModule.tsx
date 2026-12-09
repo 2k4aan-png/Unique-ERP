@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ColumnDef } from '../components/ui/Primitives';
 import { Download, FileSpreadsheet, RefreshCw } from 'lucide-react';
 import { apiRequest } from '../lib/api';

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import * as XLSX from 'xlsx';
 import { db } from '../db/sheetsAdapter.js';
 import { AuthedRequest, requireAuth, requireRole } from '../auth.js';
+import { signPublicBillToken } from './publicBillRoutes.js';
 import { todayISO } from '../../shared/types.js';
 
 export const inventoryHardwareRouter = Router();
@@ -304,10 +305,16 @@ inventoryHardwareRouter.post('/rates/bulk', async (req: AuthedRequest, res) => {
         return Number.isFinite(num) && num >= 0 ? num.toFixed(2) : '';
       };
 
-      const normalizeUnit = (raw: string | undefined): 'Square Feet' | 'Pieces' => {
-        const s = String(raw || '').toLowerCase();
-        if (s.includes('sq') || s.includes('sft') || s.includes('ft')) return 'Square Feet';
-        return 'Pieces';
+      const normalizeUnit = (raw: string | undefined): string => {
+        const s = String(raw || '').trim().toLowerCase();
+        if (!s) return 'Pieces';
+        if (s.includes('sq') || s.includes('sft')) return 'Square Feet';
+        if (s.includes('roll') || s.includes('role')) return 'Roll';
+        if (s === 'm' || s.includes('mtr') || s.includes('meter') || s.includes('metre')) return 'Meter';
+        if (s.includes('pair') || s === 'pr' || s === 'prs') return 'Pair';
+        if (s.includes('kg') || s.includes('kilo')) return 'Kg';
+        if (s.includes('pc') || s.includes('piece') || s === 'no' || s === 'nos' || s === 'unit') return 'Pieces';
+        return String(raw).trim();
       };
 
       // Deduplicate within the same batch (last row wins)
@@ -795,7 +802,11 @@ inventoryHardwareRouter.get('/hardware-sales', async (_req, res) => {
     }
     const enriched = sales
       .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''))
-      .map((s) => ({ ...s, items: itemsBySale.get(s.id) || [] }));
+      .map((s) => ({
+        ...s,
+        items: itemsBySale.get(s.id) || [],
+        public_pdf_token: signPublicBillToken(s.id, String(s.invoice_no || '')),
+      }));
     res.json({ sales: enriched });
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
@@ -1019,7 +1030,13 @@ inventoryHardwareRouter.post('/hardware-sales', async (req: AuthedRequest, res) 
         summary: `Generated ${d.doc_type} ${invoiceNo} for ${customerName} — ₹${grandTotal.toFixed(2)} (${d.payment_status})`,
       });
 
-      return { sale: { ...saleRow, items: saleItemRows } };
+      return {
+        sale: {
+          ...saleRow,
+          items: saleItemRows,
+          public_pdf_token: signPublicBillToken(saleRow.id, String(saleRow.invoice_no || '')),
+        },
+      };
     });
 
     res.status(201).json(result);

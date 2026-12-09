@@ -1,4 +1,4 @@
-import { BusinessSettings, formatDateDDMMYYYY, formatINR } from '../../shared/types';
+import { BusinessSettings, formatINR } from '../../shared/types';
 
 /**
  * Normalizes Indian / international phone numbers for https://wa.me/<digits>
@@ -20,12 +20,15 @@ export function buildWhatsAppUrl(phone: string | null | undefined, message: stri
   return cleanPhone ? `https://wa.me/${cleanPhone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
 }
 
-function resolveBrandEmail(rawEmail?: string): string {
-  const trimmed = (rawEmail || '').trim();
-  if (!trimmed || trimmed.toLowerCase() === 'skywindowsindia@gmail.com') {
-    return 'uniquewindows.in@gmail.com';
-  }
-  return trimmed;
+const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function formatShortDate(isoDate: string | null | undefined): string {
+  if (!isoDate) return '-';
+  const clean = String(isoDate).slice(0, 10);
+  const m = clean.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return clean;
+  const mon = MONTHS_SHORT[parseInt(m[2], 10) - 1] || m[2];
+  return `${m[3]}-${mon}-${m[1]}`;
 }
 
 function resolveBrandPhone(rawPhone?: string): string {
@@ -35,85 +38,79 @@ function resolveBrandPhone(rawPhone?: string): string {
   return trimmed;
 }
 
+/**
+ * Builds the customer's direct, zero-login signed PDF bill link hosted on this app's server.
+ */
+export function buildPublicBillPdfUrl(
+  sale: Record<string, unknown>,
+  originOverride?: string
+): string {
+  const invoiceNo = String(sale.invoice_no || '').trim();
+  const token = String(sale.public_pdf_token || '').trim();
+  if (!invoiceNo || !token) return '';
+  const origin =
+    originOverride ||
+    (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '');
+  if (!origin) return '';
+  return `${origin.replace(/\/$/, '')}/api/public/bill/${encodeURIComponent(invoiceNo)}?k=${encodeURIComponent(token)}`;
+}
+
+/**
+ * Generates a short, crisp, enterprise-grade WhatsApp bill message (like major retail brands)
+ * complete with a direct clickable PDF bill link.
+ */
 export function buildHardwareBillWhatsAppText(
   sale: Record<string, unknown> & { items?: Array<Record<string, string>> },
-  settings: BusinessSettings
+  settings: BusinessSettings,
+  pdfUrl?: string
 ): string {
   const brandPrefix = settings.brandPrefix || 'Unique';
   const brandSuffix = settings.brandSuffix || 'ALUMINIUM & INTERIORS';
+  const brandName = `${brandPrefix} ${brandSuffix
+    .toLowerCase()
+    .replace(/\b\w/g, (c) => c.toUpperCase())}`;
+
   const invoiceNo = String(sale.invoice_no || '-');
-  const docType = String(sale.doc_type || 'Bill');
-  const saleDate = formatDateDDMMYYYY(String(sale.sale_date || ''));
+  const saleDate = formatShortDate(String(sale.sale_date || ''));
   const rawCustomerName = String(sale.customer_name || '').trim();
   const greetingName =
     rawCustomerName && rawCustomerName.toLowerCase() !== 'walk-in customer'
       ? rawCustomerName
-      : 'Sir / Madam';
-  const items = Array.isArray(sale.items) ? sale.items : [];
+      : 'Customer';
 
-  const subtotal = Number(sale.subtotal || 0);
-  const discount = Number(sale.discount_amount || 0);
-  const cgst = Number(sale.cgst || 0);
-  const sgst = Number(sale.sgst || 0);
-  const igst = Number(sale.igst || 0);
   const grandTotal = Number(sale.grand_total || 0);
   const paid = Number(sale.paid_amount || 0);
   const due = Math.max(0, Number(sale.outstanding_amount ?? grandTotal - paid));
   const phone = resolveBrandPhone(settings.phone);
-  const email = resolveBrandEmail(settings.email);
+  const resolvedPdfUrl = pdfUrl ?? buildPublicBillPdfUrl(sale);
 
   const lines: string[] = [
-    `Hello *${greetingName}*,`,
+    `Dear ${greetingName},`,
     '',
-    `Thank you for choosing *${brandPrefix} ${brandSuffix}* (Since 1996). Please find your ${docType.toLowerCase()} summary below — the official PDF bill is attached for your records.`,
+    `Thank you for your business with *${brandName}*.`,
     '',
-    '━━━━━━━━━━━━━━━━━━━━━━',
-    `*${docType.toUpperCase()} : ${invoiceNo}*`,
-    `Date : ${saleDate}`,
-    '━━━━━━━━━━━━━━━━━━━━━━',
+    `*Bill No:* ${invoiceNo}  |  *Date:* ${saleDate}`,
   ];
 
-  if (items.length > 0) {
-    lines.push('*Items Billed:*');
-    items.forEach((it, idx) => {
-      const qty = Number(it.qty || 0);
-      const unit = it.unit || 'Pieces';
-      const rate = Number(it.applied_rate || 0);
-      const lineAmt = Number(it.line_total || qty * rate);
-      lines.push(
-        `${idx + 1}. ${it.item_name || 'Material'} (${qty} ${unit} × ${formatINR(rate)}) = *${formatINR(lineAmt)}*`
-      );
-    });
-    lines.push('');
-  }
-
-  lines.push(`Subtotal : ${formatINR(subtotal)}`);
-  if (discount > 0) lines.push(`Discount : -${formatINR(discount)}`);
-  if (cgst > 0) lines.push(`CGST : ${formatINR(cgst)}`);
-  if (sgst > 0) lines.push(`SGST : ${formatINR(sgst)}`);
-  if (igst > 0) lines.push(`IGST : ${formatINR(igst)}`);
-  lines.push(`*Grand Total : ${formatINR(grandTotal)}*`);
-  lines.push(`Amount Paid : ${formatINR(paid)}`);
-
   if (due > 0.01) {
-    lines.push(`*Balance Due : ${formatINR(due)}*`);
-    lines.push('');
-    lines.push('*Payment Details:*');
+    lines.push(
+      `*Total:* ${formatINR(grandTotal)}  |  *Paid:* ${formatINR(paid)}  |  *Balance Due:* ${formatINR(due)}`
+    );
     if (settings.upiId) {
-      lines.push(`UPI ID : ${settings.upiId}`);
-    }
-    if (settings.bankAccNo && settings.bankIfsc) {
-      lines.push(`Bank : ${settings.bankBranch || 'ICICI Bank'}`);
-      lines.push(`A/c No : ${settings.bankAccNo} | IFSC : ${settings.bankIfsc}`);
+      lines.push(`*UPI ID:* ${settings.upiId}`);
     }
   } else {
-    lines.push('*Status : Paid in Full*');
+    lines.push(`*Amount:* ${formatINR(grandTotal)}  |  *Status:* Paid`);
+  }
+
+  if (resolvedPdfUrl) {
+    lines.push('');
+    lines.push('*Download Bill (PDF):*');
+    lines.push(resolvedPdfUrl);
   }
 
   lines.push('');
-  lines.push('For any queries or future orders, feel free to reply to this message or reach us directly:');
-  lines.push(`*${brandPrefix} ${brandSuffix}*`);
-  lines.push(`Phone: ${phone} | Email: ${email}`);
+  lines.push(`For any assistance, contact ${phone}.`);
 
   return lines.join('\n');
 }

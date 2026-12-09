@@ -13,6 +13,7 @@ import {
 import { crmRouter } from './routes/crmRoutes.js';
 import { inventoryHardwareRouter } from './routes/inventoryHardwareRoutes.js';
 import { hrFinanceRouter } from './routes/hrFinanceRoutes.js';
+import { publicBillRouter } from './routes/publicBillRoutes.js';
 import { db } from './db/sheetsAdapter.js';
 
 export function createApiApp(options?: { serverless?: boolean }): express.Express {
@@ -139,6 +140,9 @@ export function createApiApp(options?: { serverless?: boolean }): express.Expres
     revokeSessionToken(token);
     res.json({ ok: true });
   });
+
+  // ---------- PUBLIC SIGNED BILL PDF ROUTE (FOR WHATSAPP CUSTOMERS) ----------
+  app.use('/api/public', publicBillRouter);
 
   // ---------- ERP API ROUTERS ----------
   app.use('/api', crmRouter);

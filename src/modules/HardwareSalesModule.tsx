@@ -63,7 +63,7 @@ interface CartLine {
 
 type SaleRecord = Record<string, unknown> & { items?: Array<Record<string, string>> };
 
-const QUICK_UNITS = ['Pieces', 'Sq.Ft', 'Sets', 'Running Feet', 'Kg', 'Boxes'];
+const QUICK_UNITS = ['Pieces', 'Sq.Ft', 'Roll', 'Meter', 'Pair', 'Kg', 'Sets', 'Running Feet', 'Boxes'];
 
 export function HardwareSalesModule({ settings, onNotify }: HardwareSalesModuleProps) {
   const [tab, setTab] = useState<'billing' | 'history'>('billing');
@@ -1114,8 +1114,8 @@ export function HardwareSalesModule({ settings, onNotify }: HardwareSalesModuleP
       <Modal
         open={Boolean(whatsappSale)}
         onClose={() => setWhatsappSale(null)}
-        title={`Send Bill & PDF on WhatsApp · ${String(whatsappSale?.invoice_no || '')}`}
-        subtitle="Share the branded Unique Aluminium PDF invoice together with the customer message directly on WhatsApp."
+        title={`Send Bill on WhatsApp · ${String(whatsappSale?.invoice_no || '')}`}
+        subtitle="Includes a short professional message and a direct PDF bill link for your customer."
         maxWidth="max-w-lg"
       >
         {whatsappSale && (
@@ -1133,7 +1133,7 @@ export function HardwareSalesModule({ settings, onNotify }: HardwareSalesModuleP
             <div>
               <FieldLabel>Customer Message (Editable)</FieldLabel>
               <textarea
-                rows={10}
+                rows={8}
                 value={waMessage}
                 onChange={(e) => setWaMessage(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 bg-slate-50/60 px-3 py-2 text-xs font-sans leading-relaxed text-slate-800 focus:border-[#15803D] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#15803D]/15"
@@ -1154,7 +1154,7 @@ export function HardwareSalesModule({ settings, onNotify }: HardwareSalesModuleP
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <Button type="button" variant="primary" className="w-full" onClick={handleSharePdfOnMobile}>
                   <Share2 className="w-3.5 h-3.5" />
-                  Share PDF + Msg
+                  Attach PDF File
                 </Button>
                 <Button
                   type="button"
@@ -1162,11 +1162,11 @@ export function HardwareSalesModule({ settings, onNotify }: HardwareSalesModuleP
                   className="w-full"
                   onClick={() => {
                     downloadHardwareInvoicePdf(whatsappSale, settings);
-                    onNotify('Branded PDF bill downloaded.');
+                    onNotify('Compact PDF bill downloaded.');
                   }}
                 >
                   <Download className="w-3.5 h-3.5" />
-                  Download PDF
+                  Preview / PDF
                 </Button>
                 <Button type="button" variant="secondary" className="w-full" onClick={handleCopyWhatsAppText}>
                   {waCopied ? <Check className="w-3.5 h-3.5 text-[#15803D]" /> : <Copy className="w-3.5 h-3.5" />}
@@ -1174,7 +1174,7 @@ export function HardwareSalesModule({ settings, onNotify }: HardwareSalesModuleP
                 </Button>
               </div>
               <p className="text-[11px] text-slate-500">
-                On mobile, tap <strong>Share PDF + Msg</strong> to attach the branded PDF straight into WhatsApp. On computer, tap <strong>Download PDF</strong> and drop it into the opened WhatsApp chat.
+                The message above already includes a clickable <strong>Download Bill (PDF)</strong> link so your customer can open the PDF straight from WhatsApp. On mobile, tap <strong>Attach PDF File</strong> if you prefer sending the raw file attachment.
               </p>
             </div>
           </div>

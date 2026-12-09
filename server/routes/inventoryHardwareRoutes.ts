@@ -246,6 +246,184 @@ inventoryHardwareRouter.put('/inventory/:id', requireRole('OWNER'), async (req: 
   }
 });
 
+const bulkRatesSchema = z.object({
+  update_existing: z.boolean().optional().default(true),
+  items: z
+    .array(
+      z.object({
+        item_name: z.string().trim().min(1, 'Product name is required'),
+        category: z.string().trim().optional().default('Hardware & Fittings'),
+        unit: z.string().trim().optional().default('Pieces'),
+        selling_price: z.union([z.number(), z.string()]).optional().default(''),
+        cost_price: z.union([z.number(), z.string()]).optional().default(''),
+        gst_rate: z.coerce.number().min(0).max(28).optional().default(18),
+        description: z.string().trim().optional().default(''),
+      })
+    )
+    .min(1, 'Add at least one product rate to save')
+    .max(500, 'Maximum 500 items per batch'),
+});
+
+inventoryHardwareRouter.post('/rates/bulk', async (req: AuthedRequest, res) => {
+  const parsed = bulkRatesSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid bulk rates payload' });
+    return;
+  }
+  try {
+    const result = await db.withLock(async () => {
+      const { items, update_existing } = parsed.data;
+      const now = new Date().toISOString();
+
+      const [existingInv, existingWin] = await Promise.all([
+        db.getAll('Inventory_Master'),
+        db.getAll('Window_Rate_Catalog'),
+      ]);
+
+      const invByName = new Map<string, (typeof existingInv)[0]>();
+      for (const row of existingInv) {
+        if (row.active !== 'false' && row.item_name) {
+          invByName.set(row.item_name.trim().toLowerCase(), row);
+        }
+      }
+      const winByName = new Map<string, (typeof existingWin)[0]>();
+      for (const row of existingWin) {
+        if (row.active !== 'false' && row.window_name) {
+          winByName.set(row.window_name.trim().toLowerCase(), row);
+        }
+      }
+
+      const toInsert: Array<Record<string, string>> = [];
+      let updatedCount = 0;
+      let nextSeq = existingInv.length + 1;
+
+      const formatNumStr = (v: number | string | undefined): string => {
+        if (v === undefined || v === null || String(v).trim() === '') return '';
+        const cleaned = String(v).replace(/[₹,\s]/g, '');
+        const num = Number(cleaned);
+        return Number.isFinite(num) && num >= 0 ? num.toFixed(2) : '';
+      };
+
+      const normalizeUnit = (raw: string | undefined): 'Square Feet' | 'Pieces' => {
+        const s = String(raw || '').toLowerCase();
+        if (s.includes('sq') || s.includes('sft') || s.includes('ft')) return 'Square Feet';
+        return 'Pieces';
+      };
+
+      // Deduplicate within the same batch (last row wins)
+      const dedupedMap = new Map<string, (typeof items)[0]>();
+      for (const item of items) {
+        const key = item.item_name.trim().toLowerCase();
+        if (!key) continue;
+        dedupedMap.set(key, item);
+      }
+
+      for (const [normKey, d] of dedupedMap.entries()) {
+        const unit = normalizeUnit(d.unit);
+        const sellingStr = formatNumStr(d.selling_price);
+        const costStr = formatNumStr(d.cost_price);
+
+        const matchInv = update_existing ? invByName.get(normKey) : undefined;
+        const matchWin = update_existing && !matchInv ? winByName.get(normKey) : undefined;
+
+        if (matchInv) {
+          const patch: Record<string, string> = {
+            item_name: d.item_name.trim(),
+            category: d.category || matchInv.category || 'Hardware & Fittings',
+            unit,
+            gst_rate: String(d.gst_rate ?? (matchInv.gst_rate || 18)),
+            updated_at: now,
+          };
+          if (sellingStr !== '') patch.selling_price = sellingStr;
+          if (costStr !== '') patch.cost_price = costStr;
+          if (d.description) patch.description = d.description;
+
+          if (
+            (patch.selling_price !== undefined && patch.selling_price !== matchInv.selling_price) ||
+            (patch.cost_price !== undefined && patch.cost_price !== matchInv.cost_price)
+          ) {
+            let hist: Array<Record<string, string>> = [];
+            try {
+              hist = matchInv.rate_history_json ? JSON.parse(matchInv.rate_history_json) : [];
+            } catch {
+              hist = [];
+            }
+            hist.unshift({
+              old_selling_price: matchInv.selling_price,
+              new_selling_price: patch.selling_price ?? matchInv.selling_price,
+              old_cost_price: matchInv.cost_price,
+              new_cost_price: patch.cost_price ?? matchInv.cost_price,
+              updated_at: now,
+              updated_by: req.user!.fullName,
+            });
+            patch.rate_history_json = JSON.stringify(hist.slice(0, 50));
+          }
+
+          await db.updateById('Inventory_Master', matchInv.id, patch);
+          updatedCount += 1;
+        } else if (matchWin) {
+          const patch: Record<string, string> = {
+            window_name: d.item_name.trim(),
+            material: d.category || matchWin.material || 'uPVC Window',
+            updated_at: now,
+          };
+          if (sellingStr !== '') patch.rate_per_sqft = sellingStr;
+          if (d.description) patch.remarks = d.description;
+          await db.updateById('Window_Rate_Catalog', matchWin.id, patch);
+          updatedCount += 1;
+        } else {
+          const id = crypto.randomUUID();
+          const code = `RT-${String(nextSeq++).padStart(3, '0')}`;
+          toInsert.push({
+            id,
+            item_code: code,
+            item_name: d.item_name.trim(),
+            category: d.category || (unit === 'Square Feet' ? 'uPVC Window' : 'Hardware & Fittings'),
+            description: d.description || '',
+            unit,
+            selling_price: sellingStr,
+            cost_price: costStr,
+            online_price: '',
+            gst_rate: String(d.gst_rate ?? 18),
+            opening_stock: '0',
+            available_stock: '0',
+            minimum_stock: '0',
+            preferred_supplier_id: '',
+            rate_history_json: JSON.stringify([]),
+            active: 'true',
+            created_at: now,
+            updated_at: now,
+          });
+        }
+      }
+
+      if (toInsert.length > 0) {
+        await db.insertMany('Inventory_Master', toInsert);
+      }
+
+      await db.writeAudit({
+        actorId: req.user!.id,
+        actorName: req.user!.fullName,
+        actorRole: req.user!.role,
+        action: 'BULK_SAVE_RATES',
+        entityType: 'Inventory_Master',
+        entityId: 'bulk',
+        summary: `Bulk saved ${toInsert.length + updatedCount} product rates (${toInsert.length} added, ${updatedCount} updated)`,
+      });
+
+      return {
+        addedCount: toInsert.length,
+        updatedCount,
+        totalProcessed: toInsert.length + updatedCount,
+      };
+    });
+
+    res.status(201).json(result);
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
 // ---------- WINDOW RATE CATALOG ----------
 inventoryHardwareRouter.get('/window-rates', async (_req, res) => {
   try {

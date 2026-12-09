@@ -1,5 +1,17 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Plus, Pencil, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import * as XLSX from 'xlsx';
+import {
+  Plus,
+  Pencil,
+  Trash2,
+  Layers,
+  Upload,
+  ClipboardPaste,
+  FileSpreadsheet,
+  ArrowLeft,
+  Save,
+  X,
+} from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { formatINR } from '../../shared/types';
 import {
@@ -12,6 +24,7 @@ import {
   Modal,
   Panel,
   Select,
+  Textarea,
 } from '../components/ui/Primitives';
 
 interface RatesModuleProps {
@@ -34,27 +47,150 @@ interface UnifiedRateRow {
   notes: string;
 }
 
+interface BulkDraftRow {
+  key: string;
+  name: string;
+  unitType: RateUnitType;
+  rate: string;
+  costRate: string;
+  category: string;
+  gstRate: string;
+  notes: string;
+}
+
 const RATE_CATEGORIES = [
+  'Hardware & Fittings',
   'uPVC Window',
   'Aluminium Window',
   'Glass & Partition',
-  'Hardware & Fittings',
   'Profile & Section',
   'Accessories',
   'Other',
 ];
 
-function classifyUnit(rawUnit: string | undefined): RateUnitType {
-  const u = String(rawUnit || '').toLowerCase();
-  if (u.includes('sq') || u.includes('sft')) return 'Square Feet';
-  return 'Pieces';
+function classifyUnit(rawUnit: string | undefined, fallback: RateUnitType = 'Pieces'): RateUnitType {
+  const u = String(rawUnit || '').trim().toLowerCase();
+  if (!u) return fallback;
+  if (u.includes('sq') || u.includes('sft') || u.includes('ft')) return 'Square Feet';
+  if (u.includes('pc') || u.includes('piece') || u.includes('no') || u.includes('unit') || u.includes('set') || u.includes('pair')) {
+    return 'Pieces';
+  }
+  return fallback;
+}
+
+function cleanNumberCell(raw: unknown): string {
+  const s = String(raw ?? '').replace(/[₹,\s]/g, '').trim();
+  if (!s) return '';
+  const n = Number(s);
+  return Number.isFinite(n) && n >= 0 ? String(n) : '';
+}
+
+function makeDraftRow(defaultUnit: RateUnitType, defaultCategory: string): BulkDraftRow {
+  return {
+    key: `row_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    name: '',
+    unitType: defaultUnit,
+    rate: '',
+    costRate: '',
+    category: defaultCategory,
+    gstRate: '18',
+    notes: '',
+  };
+}
+
+function parsePastedText(
+  rawText: string,
+  defaultUnit: RateUnitType,
+  defaultCategory: string
+): BulkDraftRow[] {
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const parsed: BulkDraftRow[] = [];
+
+  for (const line of lines) {
+    // Skip obvious header lines
+    if (/^(product|item|material|name|particulars)[\t,|]/i.test(line)) continue;
+
+    let parts: string[] = [];
+    if (line.includes('\t')) {
+      parts = line.split('\t').map((p) => p.trim());
+    } else if (line.includes(',')) {
+      parts = line.split(',').map((p) => p.trim());
+    } else if (line.includes('|')) {
+      parts = line.split('|').map((p) => p.trim());
+    } else {
+      // Handle "Item Name - 120" or "Item Name 120"
+      const m = line.match(/^(.+?)(?:\s*[-:=]\s*|\s+₹?\s*)(\d+(?:\.\d+)?)\s*(sq\.?ft|sft|pc|pcs|piece|pieces)?$/i);
+      if (m) {
+        parts = [m[1].trim(), m[2].trim(), m[3]?.trim() || ''];
+      } else {
+        parts = [line];
+      }
+    }
+
+    const name = (parts[0] || '').trim();
+    if (!name) continue;
+
+    let unitType = defaultUnit;
+    let rate = '';
+    let costRate = '';
+    let category = defaultCategory;
+    let notes = '';
+
+    // Smart column detection for 2..6 columns
+    if (parts.length === 2) {
+      rate = cleanNumberCell(parts[1]);
+    } else if (parts.length >= 3) {
+      // Check if col 1 is a unit (e.g. "Pieces" / "Sq.Ft") or a number (selling rate)
+      const col1Num = cleanNumberCell(parts[1]);
+      if (col1Num === '' && /sq|sft|ft|pc|piece|no|set/i.test(parts[1])) {
+        unitType = classifyUnit(parts[1], defaultUnit);
+        rate = cleanNumberCell(parts[2]);
+        costRate = cleanNumberCell(parts[3]);
+        if (parts[4]) category = parts[4];
+        if (parts[5]) notes = parts[5];
+      } else {
+        rate = col1Num;
+        const col2Num = cleanNumberCell(parts[2]);
+        if (col2Num !== '') {
+          costRate = col2Num;
+          if (parts[3]) unitType = classifyUnit(parts[3], defaultUnit);
+          if (parts[4]) category = parts[4];
+          if (parts[5]) notes = parts[5];
+        } else {
+          unitType = classifyUnit(parts[2], defaultUnit);
+          costRate = cleanNumberCell(parts[3]);
+          if (parts[4]) category = parts[4];
+          if (parts[5]) notes = parts[5];
+        }
+      }
+    }
+
+    parsed.push({
+      key: `paste_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      name,
+      unitType,
+      rate,
+      costRate,
+      category: RATE_CATEGORIES.includes(category) ? category : defaultCategory,
+      gstRate: '18',
+      notes,
+    });
+  }
+
+  return parsed;
 }
 
 export function RatesModule({ onNotify }: RatesModuleProps) {
+  const [viewMode, setViewMode] = useState<'list' | 'bulk'>('list');
   const [unitFilter, setUnitFilter] = useState<'all' | 'Square Feet' | 'Pieces'>('all');
   const [rates, setRates] = useState<UnifiedRateRow[]>([]);
   const [loading, setLoading] = useState(true);
 
+  // Single Add / Edit Modal State
   const [showModal, setShowModal] = useState(false);
   const [editingRow, setEditingRow] = useState<UnifiedRateRow | null>(null);
   const [form, setForm] = useState({
@@ -66,6 +202,17 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
     gstRate: '18',
     notes: '',
   });
+
+  // Bulk Multi-Row & Import State
+  const [defaultUnit, setDefaultUnit] = useState<RateUnitType>('Pieces');
+  const [defaultCategory, setDefaultCategory] = useState<string>('Hardware & Fittings');
+  const [updateExisting, setUpdateExisting] = useState<boolean>(true);
+  const [draftRows, setDraftRows] = useState<BulkDraftRow[]>(() =>
+    Array.from({ length: 5 }, () => makeDraftRow('Pieces', 'Hardware & Fittings'))
+  );
+  const [showPasteBox, setShowPasteBox] = useState(false);
+  const [pasteText, setPasteText] = useState('');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [pendingDelete, setPendingDelete] = useState<UnifiedRateRow | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -128,6 +275,11 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
     loadRates();
   }, []);
 
+  const existingNameSet = useMemo(
+    () => new Set(rates.map((r) => r.name.trim().toLowerCase())),
+    [rates]
+  );
+
   const counts = useMemo(() => {
     const sqft = rates.filter((r) => r.unitType === 'Square Feet').length;
     const pcs = rates.filter((r) => r.unitType === 'Pieces').length;
@@ -139,12 +291,28 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
     return rates.filter((r) => r.unitType === unitFilter);
   }, [rates, unitFilter]);
 
-  const openAddModal = (defaultUnit: RateUnitType = 'Pieces') => {
+  const validDraftRows = useMemo(
+    () => draftRows.filter((r) => r.name.trim().length > 0),
+    [draftRows]
+  );
+
+  const openBulkMode = () => {
+    const u: RateUnitType = unitFilter === 'Square Feet' ? 'Square Feet' : 'Pieces';
+    const cat = u === 'Square Feet' ? 'uPVC Window' : 'Hardware & Fittings';
+    setDefaultUnit(u);
+    setDefaultCategory(cat);
+    if (draftRows.every((r) => !r.name.trim() && !r.rate.trim())) {
+      setDraftRows(Array.from({ length: 5 }, () => makeDraftRow(u, cat)));
+    }
+    setViewMode('bulk');
+  };
+
+  const openAddModal = (unitChoice: RateUnitType = 'Pieces') => {
     setEditingRow(null);
     setForm({
       name: '',
-      category: defaultUnit === 'Square Feet' ? 'uPVC Window' : 'Hardware & Fittings',
-      unitType: defaultUnit,
+      category: unitChoice === 'Square Feet' ? 'uPVC Window' : 'Hardware & Fittings',
+      unitType: unitChoice,
       rate: '',
       costRate: '',
       gstRate: '18',
@@ -167,7 +335,7 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
     setShowModal(true);
   };
 
-  const handleSave = async (e: React.FormEvent) => {
+  const handleSaveSingle = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.name.trim()) {
       onNotify('Enter a material or product name.', 'error');
@@ -250,6 +418,219 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
     }
   };
 
+  // ---------- BULK GRID HELPERS ----------
+
+  const updateDraft = (key: string, patch: Partial<BulkDraftRow>) => {
+    setDraftRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)));
+  };
+
+  const addDraftRows = (count: number) => {
+    setDraftRows((prev) => [
+      ...prev,
+      ...Array.from({ length: count }, () => makeDraftRow(defaultUnit, defaultCategory)),
+    ]);
+  };
+
+  const handleRowKeyDown = (e: React.KeyboardEvent, idx: number) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (idx === draftRows.length - 1) {
+        addDraftRows(1);
+      }
+    }
+  };
+
+  const applyDefaultsToBlankRows = (nextUnit: RateUnitType, nextCat: string) => {
+    setDraftRows((prev) =>
+      prev.map((r) =>
+        !r.name.trim() && !r.rate.trim()
+          ? { ...r, unitType: nextUnit, category: nextCat }
+          : r
+      )
+    );
+  };
+
+  const handleDownloadTemplate = () => {
+    const sampleRows = [
+      {
+        'Product Name': 'Double Wheel Roller',
+        Unit: 'Pieces',
+        'Selling Rate': 40,
+        'Cost Rate': 30,
+        Category: 'Hardware & Fittings',
+        GST: 18,
+        Notes: 'Standard sliding window roller',
+      },
+      {
+        'Product Name': 'uPVC 3-Track Sliding Window',
+        Unit: 'Square Feet',
+        'Selling Rate': 520,
+        'Cost Rate': 380,
+        Category: 'uPVC Window',
+        GST: 18,
+        Notes: 'With 5mm toughened glass & mosquito mesh',
+      },
+    ];
+    const ws = XLSX.utils.json_to_sheet(sampleRows);
+    ws['!cols'] = [
+      { wch: 30 },
+      { wch: 14 },
+      { wch: 14 },
+      { wch: 12 },
+      { wch: 22 },
+      { wch: 8 },
+      { wch: 32 },
+    ];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Rates');
+    XLSX.writeFile(wb, 'Unique_Rates_Template.xlsx');
+    onNotify('Downloaded Unique_Rates_Template.xlsx');
+  };
+
+  const handleExcelFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    try {
+      const buf = await file.arrayBuffer();
+      const workbook = XLSX.read(buf, { type: 'array' });
+      const imported: BulkDraftRow[] = [];
+
+      for (const sheetName of workbook.SheetNames) {
+        const ws = workbook.Sheets[sheetName];
+        const jsonRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: '' });
+        if (jsonRows.length === 0) continue;
+
+        const isSqftSheet = /window|partition|sq\.?ft|sft/i.test(sheetName);
+        const sheetDefaultUnit: RateUnitType = isSqftSheet ? 'Square Feet' : defaultUnit;
+
+        for (const raw of jsonRows) {
+          const findVal = (patterns: RegExp[]): string => {
+            for (const [k, v] of Object.entries(raw)) {
+              if (patterns.some((re) => re.test(k.trim()))) {
+                const s = String(v ?? '').trim();
+                if (s !== '') return s;
+              }
+            }
+            return '';
+          };
+
+          const name = findVal([
+            /product/i,
+            /material/i,
+            /item/i,
+            /window/i,
+            /partition/i,
+            /particular/i,
+            /^name$/i,
+            /description/i,
+          ]);
+          if (!name) continue;
+
+          const rawRate = findVal([/selling/i, /sale\s*price/i, /rate/i, /^price$/i, /mrp/i, /sq\.?ft/i]);
+          const rawCost = findVal([/cost/i, /purchase/i, /buy/i]);
+          const rawUnit = findVal([/unit/i, /uom/i, /basis/i]);
+          const rawCat = findVal([/category/i, /group/i, /type/i, /material/i]);
+          const rawGst = findVal([/gst/i, /tax/i]);
+          const rawNotes = findVal([/note/i, /remark/i, /spec/i, /detail/i]);
+
+          const unitType = classifyUnit(rawUnit, sheetDefaultUnit);
+          const matchedCat =
+            RATE_CATEGORIES.find((c) => c.toLowerCase() === rawCat.toLowerCase()) ||
+            (rawCat && rawCat.toLowerCase() !== name.toLowerCase() && rawCat.length <= 28
+              ? rawCat
+              : unitType === 'Square Feet'
+              ? 'uPVC Window'
+              : defaultCategory);
+
+          imported.push({
+            key: `xls_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            name,
+            unitType,
+            rate: cleanNumberCell(rawRate),
+            costRate: cleanNumberCell(rawCost),
+            category: RATE_CATEGORIES.includes(matchedCat) ? matchedCat : defaultCategory,
+            gstRate: cleanNumberCell(rawGst) || '18',
+            notes: rawNotes,
+          });
+        }
+      }
+
+      if (imported.length === 0) {
+        onNotify(
+          'Could not find product rows in that file. Make sure columns include "Product Name" and "Selling Rate" (or download the Excel template).',
+          'error'
+        );
+        return;
+      }
+
+      setDraftRows((prev) => {
+        const nonEmpty = prev.filter((r) => r.name.trim() || r.rate.trim());
+        return [...nonEmpty, ...imported];
+      });
+      onNotify(`Loaded ${imported.length} products from "${file.name}". Review below and click Save All.`);
+    } catch (err) {
+      onNotify(`Unable to read Excel file: ${(err as Error).message}`, 'error');
+    }
+  };
+
+  const handleLoadPasted = () => {
+    const parsed = parsePastedText(pasteText, defaultUnit, defaultCategory);
+    if (parsed.length === 0) {
+      onNotify('Paste at least one line with a product name and rate (e.g., Double Wheel, 40).', 'error');
+      return;
+    }
+    setDraftRows((prev) => {
+      const nonEmpty = prev.filter((r) => r.name.trim() || r.rate.trim());
+      return [...nonEmpty, ...parsed];
+    });
+    setPasteText('');
+    setShowPasteBox(false);
+    onNotify(`Added ${parsed.length} items to the grid. Review and click Save All.`);
+  };
+
+  const handleSaveAllBulk = async () => {
+    if (validDraftRows.length === 0) {
+      onNotify('Enter at least one product name before saving.', 'error');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await apiRequest<{ addedCount: number; updatedCount: number; totalProcessed: number }>(
+        '/api/rates/bulk',
+        {
+          method: 'POST',
+          body: {
+            update_existing: updateExisting,
+            items: validDraftRows.map((r) => ({
+              item_name: r.name.trim(),
+              category: r.category,
+              unit: r.unitType,
+              selling_price: r.rate,
+              cost_price: r.costRate,
+              gst_rate: Number(r.gstRate || 18),
+              description: r.notes.trim(),
+            })),
+          },
+        }
+      );
+
+      const parts: string[] = [];
+      if (res.addedCount > 0) parts.push(`${res.addedCount} added`);
+      if (res.updatedCount > 0) parts.push(`${res.updatedCount} updated`);
+      onNotify(`Saved ${res.totalProcessed} rates (${parts.join(', ') || 'done'}).`);
+
+      setDraftRows(Array.from({ length: 5 }, () => makeDraftRow(defaultUnit, defaultCategory)));
+      setViewMode('list');
+      await loadRates();
+    } catch (err) {
+      onNotify((err as Error).message, 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const columns: ColumnDef<UnifiedRateRow>[] = [
     {
       accessorKey: 'name',
@@ -320,9 +701,319 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
     },
   ];
 
+  // ---------- BULK ADD & EXCEL IMPORT VIEW ----------
+  if (viewMode === 'bulk') {
+    return (
+      <div className="space-y-4">
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".xlsx,.xls,.csv"
+          className="hidden"
+          onChange={handleExcelFileUpload}
+        />
+
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <Button variant="secondary" size="sm" onClick={() => setViewMode('list')}>
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Back to Saved Rates ({counts.total})
+          </Button>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Upload className="w-3.5 h-3.5" />
+              Upload Excel / CSV
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setShowPasteBox((v) => !v)}
+            >
+              <ClipboardPaste className="w-3.5 h-3.5" />
+              Paste from Excel
+            </Button>
+            <Button variant="ghost" size="sm" onClick={handleDownloadTemplate}>
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Excel Template
+            </Button>
+          </div>
+        </div>
+
+        {/* Optional Quick Paste Drawer */}
+        {showPasteBox && (
+          <Panel
+            title="Paste Rows from Excel, Google Sheets, or Notes"
+            subtitle="Copy rows directly from Excel (Product Name, Rate — or Name, Unit, Rate, Cost) and paste below."
+            action={
+              <button
+                type="button"
+                onClick={() => setShowPasteBox(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+                aria-label="Close paste box"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            }
+          >
+            <div className="space-y-2.5">
+              <Textarea
+                rows={5}
+                value={pasteText}
+                onChange={(e) => setPasteText(e.target.value)}
+                placeholder={`Example (one item per line):\nDouble Wheel, 40\nTouch Lock, 120\nHandle Set, 180\n3-Track uPVC Window, Sq.Ft, 520`}
+                className="font-mono text-xs"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[11px] text-slate-500">
+                  Works with Excel copy-paste (tabs), commas, or dashes like <span className="font-mono">Handle - 180</span>.
+                </p>
+                <Button size="sm" onClick={handleLoadPasted}>
+                  Load into Grid
+                </Button>
+              </div>
+            </div>
+          </Panel>
+        )}
+
+        <Panel
+          title="Bulk Add & Update Product Rates"
+          subtitle="Type many products straight down the table, or upload/paste from Excel — then click Save All once."
+          action={
+            <Button
+              variant="success"
+              size="sm"
+              onClick={handleSaveAllBulk}
+              disabled={submitting || validDraftRows.length === 0}
+            >
+              <Save className="w-3.5 h-3.5" />
+              {submitting ? 'Saving...' : `Save All (${validDraftRows.length})`}
+            </Button>
+          }
+        >
+          {/* Default Unit & Category Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pb-4 mb-4 border-b border-slate-200 items-end">
+            <div>
+              <FieldLabel>Default Unit for New Rows</FieldLabel>
+              <Select
+                value={defaultUnit}
+                onChange={(e) => {
+                  const nextU = e.target.value as RateUnitType;
+                  setDefaultUnit(nextU);
+                  applyDefaultsToBlankRows(nextU, defaultCategory);
+                }}
+              >
+                <option value="Pieces">Per Piece (Hardware / Fittings)</option>
+                <option value="Square Feet">Per Sq.Ft (Windows / Glass)</option>
+              </Select>
+            </div>
+            <div>
+              <FieldLabel>Default Category for New Rows</FieldLabel>
+              <Select
+                value={defaultCategory}
+                onChange={(e) => {
+                  const nextCat = e.target.value;
+                  setDefaultCategory(nextCat);
+                  applyDefaultsToBlankRows(defaultUnit, nextCat);
+                }}
+              >
+                {RATE_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <label className="flex items-center gap-2 text-xs text-slate-700 pb-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={updateExisting}
+                onChange={(e) => setUpdateExisting(e.target.checked)}
+                className="rounded border-slate-300 accent-[#15803D]"
+              />
+              <span>Update rate if product name already exists</span>
+            </label>
+          </div>
+
+          {/* Editable Multi-Row Spreadsheet */}
+          <div className="-mx-3 px-3 sm:mx-0 sm:px-0 overflow-x-auto">
+            <div className="inline-block min-w-full align-middle border border-slate-200 rounded-lg overflow-hidden">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                  <tr>
+                    <th className="px-2 py-2 font-semibold w-9 text-center">#</th>
+                    <th className="px-2 py-2 font-semibold min-w-[200px]">Product / Material Name</th>
+                    <th className="px-2 py-2 font-semibold w-32">Unit</th>
+                    <th className="px-2 py-2 font-semibold w-28">Selling Rate (₹)</th>
+                    <th className="px-2 py-2 font-semibold w-28">Cost (₹) opt.</th>
+                    <th className="px-2 py-2 font-semibold w-40">Category</th>
+                    <th className="px-2 py-2 font-semibold min-w-[140px]">Notes (opt.)</th>
+                    <th className="px-2 py-2 w-9" />
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 bg-white">
+                  {draftRows.map((row, idx) => {
+                    const isExisting =
+                      row.name.trim().length > 0 &&
+                      existingNameSet.has(row.name.trim().toLowerCase());
+                    return (
+                      <tr key={row.key} className="hover:bg-slate-50/50">
+                        <td className="px-2 py-1.5 text-center font-num text-slate-400">
+                          {idx + 1}
+                        </td>
+                        <td className="px-1.5 py-1.5">
+                          <Input
+                            value={row.name}
+                            onChange={(e) => updateDraft(row.key, { name: e.target.value })}
+                            onKeyDown={(e) => handleRowKeyDown(e, idx)}
+                            placeholder="e.g., Double Wheel Roller"
+                            className="min-h-[34px] py-1 px-2.5 text-xs"
+                          />
+                          {isExisting && updateExisting && (
+                            <p className="text-[10px] font-medium text-[#15803D] mt-0.5 pl-0.5">
+                              Matches saved item — will update rate
+                            </p>
+                          )}
+                        </td>
+                        <td className="px-1.5 py-1.5">
+                          <Select
+                            value={row.unitType}
+                            onChange={(e) =>
+                              updateDraft(row.key, { unitType: e.target.value as RateUnitType })
+                            }
+                            className="min-h-[34px] py-1 px-2 text-xs"
+                          >
+                            <option value="Pieces">Per Piece</option>
+                            <option value="Square Feet">Per Sq.Ft</option>
+                          </Select>
+                        </td>
+                        <td className="px-1.5 py-1.5">
+                          <Input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={row.rate}
+                            onChange={(e) => updateDraft(row.key, { rate: e.target.value })}
+                            onKeyDown={(e) => handleRowKeyDown(e, idx)}
+                            placeholder="0.00"
+                            className="min-h-[34px] py-1 px-2.5 text-xs font-num"
+                          />
+                        </td>
+                        <td className="px-1.5 py-1.5">
+                          <Input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={row.costRate}
+                            onChange={(e) => updateDraft(row.key, { costRate: e.target.value })}
+                            onKeyDown={(e) => handleRowKeyDown(e, idx)}
+                            placeholder="Optional"
+                            className="min-h-[34px] py-1 px-2.5 text-xs font-num"
+                          />
+                        </td>
+                        <td className="px-1.5 py-1.5">
+                          <Select
+                            value={row.category}
+                            onChange={(e) => updateDraft(row.key, { category: e.target.value })}
+                            className="min-h-[34px] py-1 px-2 text-xs"
+                          >
+                            {RATE_CATEGORIES.map((c) => (
+                              <option key={c} value={c}>
+                                {c}
+                              </option>
+                            ))}
+                          </Select>
+                        </td>
+                        <td className="px-1.5 py-1.5">
+                          <Input
+                            value={row.notes}
+                            onChange={(e) => updateDraft(row.key, { notes: e.target.value })}
+                            onKeyDown={(e) => handleRowKeyDown(e, idx)}
+                            placeholder="Spec / brand"
+                            className="min-h-[34px] py-1 px-2.5 text-xs"
+                          />
+                        </td>
+                        <td className="px-1.5 py-1.5 text-center">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraftRows((prev) =>
+                                prev.length <= 1
+                                  ? [makeDraftRow(defaultUnit, defaultCategory)]
+                                  : prev.filter((r) => r.key !== row.key)
+                              )
+                            }
+                            className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                            aria-label="Remove row"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Grid Footer Actions */}
+          <div className="mt-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" variant="secondary" size="sm" onClick={() => addDraftRows(1)}>
+                <Plus className="w-3.5 h-3.5" />
+                Add Row
+              </Button>
+              <Button type="button" variant="secondary" size="sm" onClick={() => addDraftRows(5)}>
+                <Plus className="w-3.5 h-3.5" />
+                Add 5 Rows
+              </Button>
+              {draftRows.length > 5 && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() =>
+                    setDraftRows((prev) => {
+                      const kept = prev.filter((r) => r.name.trim() || r.rate.trim());
+                      return kept.length > 0
+                        ? kept
+                        : Array.from({ length: 5 }, () => makeDraftRow(defaultUnit, defaultCategory));
+                    })
+                  }
+                >
+                  Clear Blank Rows
+                </Button>
+              )}
+              <span className="text-[11px] text-slate-500 ml-1">
+                Tip: Press <strong>Enter</strong> on the last row to add another item.
+              </span>
+            </div>
+
+            <Button
+              type="button"
+              variant="success"
+              onClick={handleSaveAllBulk}
+              disabled={submitting || validDraftRows.length === 0}
+            >
+              <Save className="w-4 h-4" />
+              {submitting
+                ? 'Saving to Google Sheet...'
+                : `Save All ${validDraftRows.length} ${validDraftRows.length === 1 ? 'Rate' : 'Rates'}`}
+            </Button>
+          </div>
+        </Panel>
+      </div>
+    );
+  }
+
+  // ---------- SAVED RATES LIST VIEW ----------
   return (
     <div className="space-y-4 sm:space-y-5">
-      {/* Filter Bar + Primary Action */}
+      {/* Filter Bar + Actions */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div className="inline-flex p-1 bg-slate-200/70 rounded-lg self-start">
           {[
@@ -345,149 +1036,165 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
           ))}
         </div>
 
-        <div className="flex items-center gap-2">
-          <Button size="sm" onClick={() => openAddModal(unitFilter === 'Square Feet' ? 'Square Feet' : 'Pieces')}>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="success" size="sm" onClick={openBulkMode}>
+            <Layers className="w-3.5 h-3.5" />
+            Bulk Add / Import Excel
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => openAddModal(unitFilter === 'Square Feet' ? 'Square Feet' : 'Pieces')}
+          >
             <Plus className="w-3.5 h-3.5" />
-            Add Rate
+            Add Single Rate
           </Button>
         </div>
       </div>
 
       <Panel
         title="Material & Product Rate List"
-        subtitle="Save standard selling rates in Per Sq.Ft or Per Piece. Saved rates appear automatically in Hardware Sales for 1-tap billing."
+        subtitle="Save standard selling rates in Per Sq.Ft or Per Piece. Use Bulk Add / Import Excel to enter dozens of products at once."
       >
         {loading ? (
-          <div className="space-y-2.5">
-            {[1, 2, 3, 4].map((i) => (
-              <div key={i} className="h-11 bg-slate-100 rounded-lg animate-pulse" />
-            ))}
-          </div>
+          <div className="py-10 text-center text-xs text-slate-500">Loading saved rates...</div>
         ) : (
           <DataTable
             data={filteredRates}
             columns={columns}
             searchPlaceholder="Search material name, category, or notes..."
-            emptyTitle="No saved rates yet"
-            emptyDescription="Tap Add Rate to save your first material or hardware price per Sq.Ft or per Piece."
+            emptyTitle="No rates saved yet"
+            emptyDescription="Use Bulk Add / Import Excel to enter multiple product rates at once, or add a single rate."
+            emptyAction={
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <Button variant="success" size="sm" onClick={openBulkMode}>
+                  <Layers className="w-3.5 h-3.5" />
+                  Bulk Add / Import Excel
+                </Button>
+                <Button variant="secondary" size="sm" onClick={() => openAddModal('Pieces')}>
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Single Rate
+                </Button>
+              </div>
+            }
           />
         )}
       </Panel>
 
-      {/* Add / Edit Rate Modal */}
+      {/* Single Add / Edit Rate Modal */}
       <Modal
         open={showModal}
         onClose={() => {
           setShowModal(false);
           setEditingRow(null);
         }}
-        title={editingRow ? 'Edit Material Rate' : 'Add Material Rate'}
+        title={editingRow ? `Edit Rate · ${editingRow.name}` : 'Add Material / Product Rate'}
+        subtitle="Saved rates appear directly in Hardware Sales so you can add items to bills in one tap."
         maxWidth="max-w-lg"
       >
-        <form onSubmit={handleSave} className="space-y-3.5">
+        <form onSubmit={handleSaveSingle} className="space-y-3.5">
           <div>
             <FieldLabel required>Material / Product Name</FieldLabel>
             <Input
               value={form.name}
               onChange={(e) => setForm({ ...form, name: e.target.value })}
-              placeholder="e.g., 3-Track uPVC Sliding Window, SS Handle, 5mm Toughened Glass"
+              placeholder="e.g., uPVC 3-Track Sliding Window, Concealed Lock, Toughened Glass 8mm"
               required
             />
           </div>
 
-          <div>
-            <FieldLabel required>Pricing Unit</FieldLabel>
-            <div className="grid grid-cols-2 gap-2">
-              {(['Square Feet', 'Pieces'] as const).map((unitOpt) => {
-                const lockedSqft = editingRow?.source === 'window_rate' && unitOpt !== 'Square Feet';
-                const active = form.unitType === unitOpt;
-                return (
-                  <button
-                    key={unitOpt}
-                    type="button"
-                    disabled={lockedSqft}
-                    onClick={() => setForm({ ...form, unitType: unitOpt })}
-                    className={`py-2.5 px-3 rounded-lg border text-xs font-semibold transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                      active
-                        ? 'bg-slate-900 border-slate-900 text-white'
-                        : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    {unitOpt === 'Square Feet' ? 'Per Sq.Ft (sqft)' : 'Per Piece (pcs)'}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-3">
             <div>
-              <FieldLabel required>
-                Selling Rate (₹ / {form.unitType === 'Square Feet' ? 'Sq.Ft' : 'Piece'})
-              </FieldLabel>
-              <Input
-                type="number"
-                step="0.01"
-                min="0"
-                value={form.rate}
-                onChange={(e) => setForm({ ...form, rate: e.target.value })}
-                placeholder="0.00"
-                required
-              />
+              <FieldLabel required>Rate Unit Basis</FieldLabel>
+              <Select
+                value={form.unitType}
+                onChange={(e) => setForm({ ...form, unitType: e.target.value as RateUnitType })}
+                disabled={editingRow?.source === 'window_rate'}
+              >
+                <option value="Pieces">Per Piece</option>
+                <option value="Square Feet">Per Sq.Ft</option>
+              </Select>
             </div>
-
             <div>
               <FieldLabel>Category</FieldLabel>
               <Select
-                value={RATE_CATEGORIES.includes(form.category) ? form.category : 'Other'}
+                value={form.category}
                 onChange={(e) => setForm({ ...form, category: e.target.value })}
               >
-                {RATE_CATEGORIES.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {cat}
+                {RATE_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
                   </option>
                 ))}
               </Select>
             </div>
           </div>
 
-          {editingRow?.source !== 'window_rate' && (
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <FieldLabel>Cost Rate (₹, Optional)</FieldLabel>
-                <Input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={form.costRate}
-                  onChange={(e) => setForm({ ...form, costRate: e.target.value })}
-                  placeholder="Optional"
-                />
-              </div>
-              <div>
-                <FieldLabel>Default GST (%)</FieldLabel>
-                <Input
-                  type="number"
-                  min="0"
-                  max="28"
-                  value={form.gstRate}
-                  onChange={(e) => setForm({ ...form, gstRate: e.target.value })}
-                />
-              </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            <div>
+              <FieldLabel required>
+                Selling Rate (₹ / {form.unitType === 'Square Feet' ? 'Sq.Ft' : 'Piece'})
+              </FieldLabel>
+              <Input
+                type="number"
+                min="0"
+                step="0.01"
+                value={form.rate}
+                onChange={(e) => setForm({ ...form, rate: e.target.value })}
+                placeholder="0.00"
+                className="font-num"
+                required
+              />
             </div>
-          )}
+
+            {editingRow?.source !== 'window_rate' && (
+              <>
+                <div>
+                  <FieldLabel>Purchase Cost (Optional)</FieldLabel>
+                  <Input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={form.costRate}
+                    onChange={(e) => setForm({ ...form, costRate: e.target.value })}
+                    placeholder="Optional"
+                    className="font-num"
+                  />
+                </div>
+                <div className="col-span-2 sm:col-span-1">
+                  <FieldLabel>GST %</FieldLabel>
+                  <Input
+                    type="number"
+                    min="0"
+                    max="28"
+                    step="1"
+                    value={form.gstRate}
+                    onChange={(e) => setForm({ ...form, gstRate: e.target.value })}
+                    className="font-num"
+                  />
+                </div>
+              </>
+            )}
+          </div>
 
           <div>
-            <FieldLabel>Remarks / Specifications (Optional)</FieldLabel>
+            <FieldLabel>Notes / Spec (Optional)</FieldLabel>
             <Input
               value={form.notes}
               onChange={(e) => setForm({ ...form, notes: e.target.value })}
-              placeholder="e.g., With mosquito mesh, white finish, 12 inch SS"
+              placeholder="e.g., With mesh, white profile, SS-304"
             />
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={() => setShowModal(false)}>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => {
+                setShowModal(false);
+                setEditingRow(null);
+              }}
+            >
               Cancel
             </Button>
             <Button type="submit" disabled={submitting}>
@@ -497,15 +1204,16 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
         </form>
       </Modal>
 
+      {/* Delete Rate Confirmation */}
       <ConfirmDialog
         open={Boolean(pendingDelete)}
-        title="Remove Saved Rate"
-        message={pendingDelete ? `Remove "${pendingDelete.name}" from your saved Rates list? Past bills will not be affected.` : ''}
-        confirmLabel="Remove"
-        danger
-        loading={submitting}
         onCancel={() => setPendingDelete(null)}
         onConfirm={handleConfirmDelete}
+        title={`Remove "${pendingDelete?.name || ''}"?`}
+        message="This removes the item from your saved Rates list. Existing bills and quotations will not be affected."
+        confirmLabel="Remove Rate"
+        danger
+        loading={submitting}
       />
     </div>
   );

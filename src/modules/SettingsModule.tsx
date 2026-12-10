@@ -375,6 +375,7 @@ export function SettingsModule({
       </div>
 
       {/* Business & Bank Details */}
+      <div key={tab} className="animate-tab-enter space-y-6">
       {tab === 'business' && (
         <Panel
           title="Company Profile, Logo & Bank Information"
@@ -925,6 +926,7 @@ export function SettingsModule({
           />
         </Panel>
       )}
+      </div>
 
       {/* Add User Modal */}
       <Modal

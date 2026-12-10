@@ -462,6 +462,7 @@ export function SuppliersPurchasesModule({
         </div>
       </div>
 
+      <div key={tab} className="animate-tab-enter">
       {tab === 'suppliers' && (
         <Panel title="Suppliers & Credit Balances" subtitle="Supplier Balance = Total Purchases − Total Payments.">
           <DataTable
@@ -497,6 +498,7 @@ export function SuppliersPurchasesModule({
           />
         </Panel>
       )}
+      </div>
 
       {/* Add / Edit Supplier Modal */}
       <Modal

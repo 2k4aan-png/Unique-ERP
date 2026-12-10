@@ -737,6 +737,7 @@ export function HardwareSalesModule({ user, settings, onSettingsUpdated, onNotif
         </button>
       </div>
 
+      <div key={tab} className="animate-tab-enter">
       {tab === 'billing' ? (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
           {/* Left 2 Columns: Direct Product Entry, Saved Rate Quick-Pick & Bill Line Items */}
@@ -1166,6 +1167,7 @@ export function HardwareSalesModule({ user, settings, onSettingsUpdated, onNotif
           />
         </Panel>
       )}
+      </div>
 
       {/* Send Bill PDF & Message on WhatsApp Modal */}
       <Modal

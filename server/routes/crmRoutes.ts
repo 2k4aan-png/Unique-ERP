@@ -542,15 +542,43 @@ crmRouter.get('/projects/:id', async (req, res) => {
       db.getAll('Job_Material_Usage'),
       db.getAll('Wastage'),
     ]);
-    const projectDocs = docs
+    const allProjectDocs = docs
       .filter((d) => d.project_id === project.id && d.doc_status !== 'CANCELLED')
       .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+    const projectDocs = allProjectDocs.filter(
+      (d) => d.doc_type !== 'MEASUREMENT_PHOTO' && d.doc_type !== 'MEASUREMENT_PHOTO_CHUNK'
+    );
+    const measurementPhotos = allProjectDocs
+      .filter((d) => d.doc_type === 'MEASUREMENT_PHOTO')
+      .map((d) => {
+        let meta: Record<string, unknown> = {};
+        try {
+          meta = d.snapshot_json ? (JSON.parse(d.snapshot_json) as Record<string, unknown>) : {};
+        } catch {
+          meta = {};
+        }
+        return {
+          id: d.id,
+          doc_no: d.doc_no,
+          doc_date: d.doc_date,
+          fileName: String(meta.fileName || `${d.doc_no || 'photo'}.jpg`),
+          mimeType: String(meta.mimeType || 'image/jpeg'),
+          fileSize: Number(meta.fileSize || 0),
+          width: Number(meta.width || 0),
+          height: Number(meta.height || 0),
+          notes: String(meta.notes || ''),
+          thumbDataUrl: String(meta.thumbDataUrl || ''),
+          created_by: d.created_by || '',
+          created_at: d.created_at || '',
+        };
+      });
     const projectDocIds = new Set(projectDocs.map((d) => d.id));
     res.json({
       project,
       customer,
       enquiries: enquiries.filter((e) => e.project_id === project.id && e.status !== 'DELETED'),
       measurements: measurements.filter((m) => m.project_id === project.id && m.status !== 'DELETED'),
+      measurementPhotos,
       documents: projectDocs,
       documentItems: docItems.filter((it) => projectDocIds.has(it.document_id)),
       payments: payments
@@ -807,6 +835,7 @@ crmRouter.get('/window-documents', async (req, res) => {
     const filtered = docs
       .filter((d) => {
         if (d.doc_status === 'CANCELLED') return false;
+        if (d.doc_type === 'MEASUREMENT_PHOTO' || d.doc_type === 'MEASUREMENT_PHOTO_CHUNK') return false;
         if (projectId && d.project_id !== projectId) return false;
         if (customerId && d.customer_id !== customerId) return false;
         return true;
@@ -1708,6 +1737,292 @@ crmRouter.delete('/projects/:id/pdfs/:docId', async (req: AuthedRequest, res) =>
         entityType: 'Window_Document',
         entityId: docRow.id,
         summary: `Removed document ${docRow.doc_no} from project`,
+      });
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+// ---------- PROJECT MEASUREMENT PHOTOS (PERMANENT GOOGLE SHEETS CHUNKED STORAGE) ----------
+const ALLOWED_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const MAX_MEASUREMENT_PHOTO_BYTES = 1_500_000; // 1.5 MB compressed image max
+const SHEETS_CHUNK_SIZE = 42_000; // safely under Google Sheets 50,000-char per-cell limit
+
+function detectValidImageMime(buf: Buffer): 'image/jpeg' | 'image/png' | 'image/webp' | null {
+  if (buf.length < 12) return null;
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  // WebP: RIFF....WEBP
+  if (
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+const uploadMeasurementPhotoSchema = z.object({
+  fileName: z.string().trim().min(1, 'Photo name is required').max(180),
+  imageBase64: z.string().min(20, 'Image data is required'),
+  thumbDataUrl: z.string().max(32_000).optional().default(''),
+  docDate: z.string().trim().optional(),
+  notes: z.string().trim().max(500).optional().default(''),
+  width: z.coerce.number().int().min(0).max(10000).optional().default(0),
+  height: z.coerce.number().int().min(0).max(10000).optional().default(0),
+});
+
+crmRouter.post('/projects/:id/measurement-photos', async (req: AuthedRequest, res) => {
+  const parsed = uploadMeasurementPhotoSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid photo upload' });
+    return;
+  }
+  try {
+    const result = await db.withLock(async () => {
+      const proj = await db.getById('Projects', req.params.id);
+      if (!proj) throw new Error('Project not found');
+      const cust = await db.getById('Customers', proj.customer_id);
+
+      // Strip data URL prefix if present and validate magic bytes
+      const cleanedB64 = parsed.data.imageBase64
+        .replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '')
+        .replace(/\s+/g, '');
+      const buf = Buffer.from(cleanedB64, 'base64');
+      if (buf.length < 12 || buf.length > MAX_MEASUREMENT_PHOTO_BYTES) {
+        throw new Error('Photo must be under 1.5 MB after compression.');
+      }
+
+      const detectedMime = detectValidImageMime(buf);
+      if (!detectedMime || !ALLOWED_IMAGE_MIME_TYPES.has(detectedMime)) {
+        throw new Error('Only JPG, PNG, and WebP photos are supported.');
+      }
+
+      // Strictly validate optional thumbnail data URL
+      let safeThumb = '';
+      if (parsed.data.thumbDataUrl) {
+        if (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(parsed.data.thumbDataUrl)) {
+          safeThumb = parsed.data.thumbDataUrl;
+        }
+      }
+
+      const safeDisplayName = sanitizeDisplayFileName(parsed.data.fileName);
+      const photoId = crypto.randomUUID();
+      const docNo = await db.nextSequence('PHO', 'PHO', 4);
+      const now = new Date().toISOString();
+      const docDate = parsed.data.docDate || todayISO();
+
+      const canonicalB64 = buf.toString('base64');
+      const chunks: string[] = [];
+      for (let i = 0; i < canonicalB64.length; i += SHEETS_CHUNK_SIZE) {
+        chunks.push(canonicalB64.slice(i, i + SHEETS_CHUNK_SIZE));
+      }
+
+      const baseDocFields = {
+        revision_no: '1',
+        parent_doc_id: '',
+        project_ref: proj.project_ref,
+        customer_id: proj.customer_id,
+        project_id: proj.id,
+        doc_date: docDate,
+        validity: '',
+        party_name: cust?.name || 'Customer',
+        party_phone: cust?.mobile || '',
+        party_gstin: '',
+        party_address: proj.site_address || cust?.address || '',
+        gst_type: 'NONE',
+        gst_rate: '0',
+        discount_pct: '0',
+        discount_amount: '0',
+        transport_cost: '0',
+        misc_charges_json: '[]',
+        basic_value: '0',
+        taxable_value: '0',
+        cgst: '0',
+        sgst: '0',
+        igst: '0',
+        round_off: '0',
+        grand_total: '0',
+        advance_paid: '0',
+        balance_due: '0',
+        total_pcs: '0',
+        total_area: '0',
+        doc_status: 'ACTIVE',
+        created_by: req.user!.fullName,
+        created_at: now,
+        updated_at: now,
+      };
+
+      const rowsToInsert = [
+        {
+          ...baseDocFields,
+          id: photoId,
+          doc_no: docNo,
+          doc_type: 'MEASUREMENT_PHOTO',
+          snapshot_json: JSON.stringify({
+            fileName: safeDisplayName,
+            mimeType: detectedMime,
+            fileSize: buf.length,
+            width: parsed.data.width || 0,
+            height: parsed.data.height || 0,
+            notes: parsed.data.notes,
+            chunkCount: chunks.length,
+            thumbDataUrl: safeThumb,
+          }),
+        },
+        ...chunks.map((chunk, idx) => ({
+          ...baseDocFields,
+          id: `${photoId}_c${idx}`,
+          doc_no: `${docNo}-C${idx + 1}`,
+          doc_type: 'MEASUREMENT_PHOTO_CHUNK',
+          revision_no: String(idx),
+          parent_doc_id: photoId,
+          snapshot_json: chunk,
+        })),
+      ];
+
+      await db.insertMany('Window_Documents', rowsToInsert);
+
+      await db.updateById('Projects', proj.id, {
+        timeline_json: appendTimeline(
+          proj.timeline_json,
+          `Added measurement photo ${safeDisplayName} (${docNo})`,
+          req.user!.fullName,
+          parsed.data.notes
+        ),
+        updated_at: now,
+      });
+
+      await db.writeAudit({
+        actorId: req.user!.id,
+        actorName: req.user!.fullName,
+        actorRole: req.user!.role,
+        action: 'UPLOAD_MEASUREMENT_PHOTO',
+        entityType: 'Window_Document',
+        entityId: photoId,
+        summary: `Uploaded measurement photo ${safeDisplayName} to ${proj.project_ref}`,
+      });
+
+      return {
+        id: photoId,
+        doc_no: docNo,
+        doc_date: docDate,
+        fileName: safeDisplayName,
+        mimeType: detectedMime,
+        fileSize: buf.length,
+        width: parsed.data.width || 0,
+        height: parsed.data.height || 0,
+        notes: parsed.data.notes,
+        thumbDataUrl: safeThumb,
+        created_by: req.user!.fullName,
+        created_at: now,
+      };
+    });
+
+    res.status(201).json({ photo: result });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+crmRouter.get('/projects/:id/measurement-photos/:photoId/file', async (req, res) => {
+  try {
+    const allDocs = await db.getAll('Window_Documents');
+    const photoRow = allDocs.find(
+      (d) =>
+        d.id === req.params.photoId &&
+        d.project_id === req.params.id &&
+        d.doc_type === 'MEASUREMENT_PHOTO'
+    );
+    if (!photoRow) {
+      res.status(404).json({ error: 'Measurement photo not found for this project' });
+      return;
+    }
+
+    let meta: { fileName?: string; mimeType?: string; thumbDataUrl?: string } = {};
+    try {
+      meta = photoRow.snapshot_json ? JSON.parse(photoRow.snapshot_json) : {};
+    } catch {
+      meta = {};
+    }
+
+    const chunkRows = allDocs
+      .filter(
+        (d) =>
+          d.parent_doc_id === photoRow.id &&
+          d.project_id === req.params.id &&
+          d.doc_type === 'MEASUREMENT_PHOTO_CHUNK'
+      )
+      .sort((a, b) => Number(a.revision_no || 0) - Number(b.revision_no || 0));
+
+    if (chunkRows.length === 0) {
+      res.status(404).json({ error: 'Photo data not found. Please re-upload.' });
+      return;
+    }
+
+    const b64 = chunkRows.map((c) => c.snapshot_json || '').join('');
+    const buf = Buffer.from(b64, 'base64');
+    const detectedMime = detectValidImageMime(buf);
+    if (!detectedMime || !ALLOWED_IMAGE_MIME_TYPES.has(detectedMime)) {
+      res.status(400).json({ error: 'Stored photo is corrupted.' });
+      return;
+    }
+
+    const safeName = sanitizeDisplayFileName(meta.fileName || `${photoRow.doc_no || 'measurement'}.jpg`);
+    res.setHeader('Content-Type', detectedMime);
+    res.setHeader('Content-Length', String(buf.length));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', `inline; filename="${safeName}"`);
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.send(buf);
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+crmRouter.delete('/projects/:id/measurement-photos/:photoId', async (req: AuthedRequest, res) => {
+  try {
+    await db.withLock(async () => {
+      const allDocs = await db.getAll('Window_Documents');
+      const photoRow = allDocs.find(
+        (d) =>
+          d.id === req.params.photoId &&
+          d.project_id === req.params.id &&
+          d.doc_type === 'MEASUREMENT_PHOTO'
+      );
+      if (!photoRow) {
+        throw new Error('Measurement photo not found for this project');
+      }
+      const chunks = allDocs.filter(
+        (d) => d.parent_doc_id === photoRow.id && d.doc_type === 'MEASUREMENT_PHOTO_CHUNK'
+      );
+      for (const ch of chunks) {
+        await db.deleteById('Window_Documents', ch.id);
+      }
+      await db.deleteById('Window_Documents', photoRow.id);
+      await db.writeAudit({
+        actorId: req.user!.id,
+        actorName: req.user!.fullName,
+        actorRole: req.user!.role,
+        action: 'DELETE_MEASUREMENT_PHOTO',
+        entityType: 'Window_Document',
+        entityId: photoRow.id,
+        summary: `Removed measurement photo ${photoRow.doc_no} from project`,
       });
     });
     res.json({ ok: true });

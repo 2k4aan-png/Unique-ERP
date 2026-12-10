@@ -201,3 +201,28 @@ export async function fetchAuthenticatedPdfBytes(
   const blobUrl = URL.createObjectURL(new Blob([data], { type: 'application/pdf' }));
   return { data, blobUrl };
 }
+
+export async function fetchAuthenticatedImageBlobUrl(
+  path: string
+): Promise<{ blobUrl: string; mimeType: string }> {
+  const headers: Record<string, string> = {};
+  if (memoryAuthToken) {
+    headers.Authorization = `Bearer ${memoryAuthToken}`;
+  }
+  const res = await fetch(path, { headers });
+  if (!res.ok) {
+    const text = await res.text();
+    let msg = `Unable to load image (${res.status})`;
+    try {
+      const parsed = JSON.parse(text) as { error?: string };
+      if (parsed.error) msg = parsed.error;
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+  const mimeType = res.headers.get('content-type') || 'image/jpeg';
+  const blob = await res.blob();
+  const blobUrl = URL.createObjectURL(blob);
+  return { blobUrl, mimeType };
+}

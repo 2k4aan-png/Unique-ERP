@@ -194,13 +194,13 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => handleNavigate(item.id)}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 sm:py-2.5 rounded-lg text-xs sm:text-sm font-medium transition-colors text-left cursor-pointer ${
+                className={`w-full flex items-center gap-2.5 px-3 py-2 sm:py-2.5 rounded-lg text-xs sm:text-sm font-medium transition-all duration-150 ease-out active:scale-[0.98] text-left cursor-pointer ${
                   active
-                    ? 'bg-[#15803D] text-white'
+                    ? 'bg-[#15803D] text-white shadow-sm'
                     : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
                 }`}
               >
-                <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-white' : 'text-slate-400'}`} />
+                <Icon className={`w-4 h-4 shrink-0 transition-transform duration-150 ${active ? 'text-white' : 'text-slate-400'}`} />
                 <span className="truncate">{item.label}</span>
               </button>
             );
@@ -251,9 +251,9 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => handleNavigate(item.id)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 transition-all duration-150 ease-out active:scale-[0.96] cursor-pointer ${
                     active
-                      ? 'bg-[#0F172A] text-white'
+                      ? 'bg-[#0F172A] text-white shadow-xs'
                       : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                   }`}
                 >
@@ -266,6 +266,7 @@ export default function App() {
         </header>
 
         <main className="flex-1 p-2.5 sm:p-6 pb-24 lg:pb-6 max-w-[1600px] w-full mx-auto">
+          <div key={activeNav} className="animate-tab-enter">
           {activeNav === 'dashboard' ? (
             <DashboardModule onNavigate={handleNavigate} />
           ) : (
@@ -315,6 +316,7 @@ export default function App() {
               )}
             </Suspense>
           )}
+          </div>
         </main>
       </div>
 
@@ -327,7 +329,7 @@ export default function App() {
           {toasts.map((t) => (
             <div
               key={t.id}
-              className={`pointer-events-auto rounded-lg px-4 py-3 text-xs font-medium shadow-lg border ${
+              className={`pointer-events-auto rounded-lg px-4 py-3 text-xs font-medium shadow-lg border animate-toast-in ${
                 t.tone === 'error'
                   ? 'bg-red-50 border-red-200 text-red-900'
                   : 'bg-slate-900 border-slate-800 text-white'

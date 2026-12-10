@@ -30,7 +30,7 @@ export function Button({
   ...props
 }: ButtonProps) {
   const base =
-    'inline-flex items-center justify-center gap-1.5 font-medium rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer';
+    'inline-flex items-center justify-center gap-1.5 font-medium rounded-lg transition-all duration-150 ease-out active:scale-[0.97] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100 cursor-pointer';
   const variants = {
     primary: 'bg-[#0F172A] text-white hover:bg-slate-800',
     secondary: 'bg-white text-slate-800 border border-slate-300 hover:bg-slate-50',
@@ -136,10 +136,10 @@ export function Modal({
 }) {
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-2.5 pb-20 sm:p-4 overflow-y-auto">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-[1.5px] p-2.5 pb-20 sm:p-4 overflow-y-auto animate-modal-backdrop">
       <div
         className={cn(
-          'w-full bg-white rounded-xl border border-slate-200 shadow-xl my-auto flex flex-col max-h-[80dvh] sm:max-h-[86vh]',
+          'w-full bg-white rounded-xl border border-slate-200 shadow-xl my-auto flex flex-col max-h-[80dvh] sm:max-h-[86vh] animate-modal-panel',
           maxWidth
         )}
       >

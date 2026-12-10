@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ColumnDef } from '../components/ui/Primitives';
-import { Plus, Ruler, CreditCard, Trash2, ArrowLeft, Download, Pencil, Upload, Eye, FileText } from 'lucide-react';
+import { Plus, Ruler, CreditCard, Trash2, ArrowLeft, Download, Pencil, Upload, Eye, FileText, ImagePlus } from 'lucide-react';
 import { apiRequest, fetchAuthenticatedPdfBytes } from '../lib/api';
 import { PdfCanvasViewer } from '../components/PdfCanvasViewer';
+import { MeasurementPhotoRecord, MeasurementPhotosSection } from '../components/MeasurementPhotosSection';
 import { downloadPaymentReceiptPdf, WindowSummaryLine } from '../lib/pdf';
 import {
   applyMeasurementRounding,
@@ -57,6 +58,7 @@ export function ClientsProjectsModule({
     customer: Record<string, string> | null;
     enquiries: Array<Record<string, string>>;
     measurements: Array<Record<string, string>>;
+    measurementPhotos?: MeasurementPhotoRecord[];
     documents: Array<Record<string, string>>;
     documentItems?: Array<Record<string, string>>;
     payments: Array<Record<string, string>>;
@@ -66,6 +68,7 @@ export function ClientsProjectsModule({
   } | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [detailTab, setDetailTab] = useState<'overview' | 'measurements' | 'documents' | 'payments' | 'timeline'>('overview');
+  const [photoModalTrigger, setPhotoModalTrigger] = useState(0);
 
   // Modals
   const [showEnqModal, setShowEnqModal] = useState(false);
@@ -928,6 +931,7 @@ export function ClientsProjectsModule({
     const summaryBasic = summaryExtract.lines.reduce((s, it) => s + it.amount, 0);
 
     const uploadedPdfs = projectDetail.documents.filter((d) => d.doc_type === 'UPLOADED_PDF');
+    const measurementPhotos = projectDetail.measurementPhotos || [];
     const parsePdfMeta = (docRow: Record<string, string>) => {
       try {
         return docRow.snapshot_json ? (JSON.parse(docRow.snapshot_json) as { fileName?: string; fileSize?: number; notes?: string }) : {};
@@ -1050,7 +1054,7 @@ export function ClientsProjectsModule({
           <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg min-w-max">
             {([
               ['overview', 'Summary & Overview'],
-              ['measurements', `Measurements (${projectDetail.measurements.length})`],
+              ['measurements', `Measurements (${projectDetail.measurements.length + measurementPhotos.length})`],
               ['documents', `Uploaded Bill PDFs (${uploadedPdfs.length})`],
               ['payments', `Payments (${projectDetail.payments.length})`],
               ['timeline', 'Activity Timeline'],
@@ -1059,7 +1063,7 @@ export function ClientsProjectsModule({
                 key={key}
                 type="button"
                 onClick={() => setDetailTab(key)}
-                className={`px-3.5 py-2 sm:py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors whitespace-nowrap ${
+                className={`px-3.5 py-2 sm:py-1.5 text-xs font-medium rounded-md cursor-pointer transition-all duration-150 ease-out active:scale-[0.97] whitespace-nowrap ${
                   detailTab === key ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -1069,6 +1073,7 @@ export function ClientsProjectsModule({
           </div>
         </div>
 
+        <div key={detailTab} className="animate-tab-enter">
         {detailTab === 'overview' && (
           <div className="space-y-5">
             {/* Bill & Payment Summary + Uploaded Bill PDFs */}
@@ -1361,85 +1366,110 @@ export function ClientsProjectsModule({
         {detailTab === 'measurements' && (
           <Panel
             title="Project Site Measurements"
-            subtitle="Supports mm, inches, feet, and feet-and-inches with independent width & height rounding rules."
+            subtitle="Upload handwritten measurement photos to view anytime, or enter structured window dimensions below."
             action={
-              <Button
-                size="sm"
-                onClick={() => {
-                  setEditingMeasId(null);
-                  setShowMeasModal(true);
-                }}
-              >
-                <Ruler className="w-3.5 h-3.5" />
-                Add Measurement
-              </Button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  variant="success"
+                  size="sm"
+                  onClick={() => setPhotoModalTrigger((n) => n + 1)}
+                >
+                  <ImagePlus className="w-3.5 h-3.5" />
+                  Add Photos
+                </Button>
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    setEditingMeasId(null);
+                    setShowMeasModal(true);
+                  }}
+                >
+                  <Ruler className="w-3.5 h-3.5" />
+                  Add Measurement
+                </Button>
+              </div>
             }
           >
-            {projectDetail.measurements.length === 0 ? (
-              <p className="text-xs text-slate-500 py-6 text-center">
-                No window or door measurements recorded yet. Add measurements to prefill Window Billing automatically.
-              </p>
-            ) : (
-              <div className="overflow-x-auto border border-slate-200 rounded-lg">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead className="bg-slate-50 border-b border-slate-200">
-                    <tr>
-                      <th className="px-3 py-2.5 font-semibold text-slate-600">Code</th>
-                      <th className="px-3 py-2.5 font-semibold text-slate-600">Room / Location</th>
-                      <th className="px-3 py-2.5 font-semibold text-slate-600">Material &amp; Type</th>
-                      <th className="px-3 py-2.5 font-semibold text-slate-600">Original Size</th>
-                      <th className="px-3 py-2.5 font-semibold text-slate-600">Exact (ft)</th>
-                      <th className="px-3 py-2.5 font-semibold text-slate-600">Billable Size (ft)</th>
-                      <th className="px-3 py-2.5 font-semibold text-slate-600 text-right">Qty</th>
-                      <th className="px-3 py-2.5 font-semibold text-slate-600 text-right">Total Sq.Ft.</th>
-                      <th className="px-3 py-2.5 font-semibold text-slate-600 text-center">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {projectDetail.measurements.map((m) => (
-                      <tr key={m.id}>
-                        <td className="px-3 py-2.5 font-semibold font-num">{m.window_code}</td>
-                        <td className="px-3 py-2.5">{m.room_location || '—'}</td>
-                        <td className="px-3 py-2.5">{m.material} · {m.window_type}</td>
-                        <td className="px-3 py-2.5 font-num">{m.width_raw} × {m.height_raw} ({m.unit})</td>
-                        <td className="px-3 py-2.5 font-num text-slate-500">
-                          {Number(m.width_exact_ft).toFixed(2)} × {Number(m.height_exact_ft).toFixed(2)}
-                        </td>
-                        <td className="px-3 py-2.5 font-num font-semibold text-slate-900">
-                          {m.width_billable_ft} × {m.height_billable_ft} ft
-                        </td>
-                        <td className="px-3 py-2.5 font-num text-right">{m.quantity}</td>
-                        <td className="px-3 py-2.5 font-num text-right font-semibold">{m.total_sqft}</td>
-                        <td className="px-3 py-2.5 text-center">
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => openEditMeasurement(m)}
-                              className="p-1 text-slate-600 hover:bg-slate-100 rounded cursor-pointer"
-                              title="Edit measurement"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                await apiRequest(`/api/measurements/${m.id}`, { method: 'DELETE' });
-                                await loadProjectDetail(p.id);
-                                onNotify('Measurement removed.');
-                              }}
-                              className="p-1 text-red-600 hover:bg-red-50 rounded cursor-pointer"
-                              title="Delete measurement"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+            <div className="space-y-5">
+              <MeasurementPhotosSection
+                projectId={p.id}
+                photos={measurementPhotos}
+                onChanged={() => loadProjectDetail(p.id)}
+                onNotify={onNotify}
+                externalTriggerCount={photoModalTrigger}
+              />
+
+              <div>
+                <h4 className="text-xs font-semibold text-slate-700 uppercase tracking-wide mb-2.5">
+                  Entered Measurements ({projectDetail.measurements.length})
+                </h4>
+                {projectDetail.measurements.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-5 text-center border border-dashed border-slate-200 rounded-lg bg-slate-50/40">
+                    No typed measurements yet — upload photos of your handwritten measurements above or click Add Measurement to type them in.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead className="bg-slate-50 border-b border-slate-200">
+                        <tr>
+                          <th className="px-3 py-2.5 font-semibold text-slate-600">Code</th>
+                          <th className="px-3 py-2.5 font-semibold text-slate-600">Room / Location</th>
+                          <th className="px-3 py-2.5 font-semibold text-slate-600">Material &amp; Type</th>
+                          <th className="px-3 py-2.5 font-semibold text-slate-600">Original Size</th>
+                          <th className="px-3 py-2.5 font-semibold text-slate-600">Exact (ft)</th>
+                          <th className="px-3 py-2.5 font-semibold text-slate-600">Billable Size (ft)</th>
+                          <th className="px-3 py-2.5 font-semibold text-slate-600 text-right">Qty</th>
+                          <th className="px-3 py-2.5 font-semibold text-slate-600 text-right">Total Sq.Ft.</th>
+                          <th className="px-3 py-2.5 font-semibold text-slate-600 text-center">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {projectDetail.measurements.map((m) => (
+                          <tr key={m.id} className="hover:bg-slate-50/80 transition-colors">
+                            <td className="px-3 py-2.5 font-semibold font-num">{m.window_code}</td>
+                            <td className="px-3 py-2.5">{m.room_location || '—'}</td>
+                            <td className="px-3 py-2.5">{m.material} · {m.window_type}</td>
+                            <td className="px-3 py-2.5 font-num">{m.width_raw} × {m.height_raw} ({m.unit})</td>
+                            <td className="px-3 py-2.5 font-num text-slate-500">
+                              {Number(m.width_exact_ft).toFixed(2)} × {Number(m.height_exact_ft).toFixed(2)}
+                            </td>
+                            <td className="px-3 py-2.5 font-num font-semibold text-slate-900">
+                              {m.width_billable_ft} × {m.height_billable_ft} ft
+                            </td>
+                            <td className="px-3 py-2.5 font-num text-right">{m.quantity}</td>
+                            <td className="px-3 py-2.5 font-num text-right font-semibold">{m.total_sqft}</td>
+                            <td className="px-3 py-2.5 text-center">
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditMeasurement(m)}
+                                  className="p-1 text-slate-600 hover:bg-slate-100 rounded cursor-pointer transition-colors"
+                                  title="Edit measurement"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await apiRequest(`/api/measurements/${m.id}`, { method: 'DELETE' });
+                                    await loadProjectDetail(p.id);
+                                    onNotify('Measurement removed.');
+                                  }}
+                                  className="p-1 text-red-600 hover:bg-red-50 rounded cursor-pointer transition-colors"
+                                  title="Delete measurement"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
-            )}
+            </div>
           </Panel>
         )}
 
@@ -1627,6 +1657,7 @@ export function ClientsProjectsModule({
             )}
           </Panel>
         )}
+        </div>
 
         {/* Measurement Modal */}
         <Modal
@@ -2265,7 +2296,7 @@ export function ClientsProjectsModule({
                 key={key}
                 type="button"
                 onClick={() => setViewTab(key)}
-                className={`px-3.5 py-2 sm:py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors whitespace-nowrap ${
+                className={`px-3.5 py-2 sm:py-1.5 text-xs font-medium rounded-md cursor-pointer transition-all duration-150 ease-out active:scale-[0.97] whitespace-nowrap ${
                   viewTab === key ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -2287,6 +2318,7 @@ export function ClientsProjectsModule({
         </div>
       </div>
 
+      <div key={viewTab} className="animate-tab-enter">
       {viewTab === 'projects' && (
         <Panel title="Window & Aluminium Projects" subtitle="Click any project to manage measurements, E/FE/B quotations, payments, and timeline.">
           <DataTable
@@ -2345,6 +2377,7 @@ export function ClientsProjectsModule({
           />
         </Panel>
       )}
+      </div>
 
       {/* Unified New Customer & Record Enquiry Modal */}
       <Modal

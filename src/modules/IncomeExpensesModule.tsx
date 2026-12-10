@@ -543,23 +543,25 @@ export function IncomeExpensesModule({
           </div>
         }
       >
-        {tab === 'expenses' ? (
-          <DataTable
-            data={expenses}
-            columns={expenseCols}
-            searchPlaceholder="Search expenses by category, description, payee..."
-            emptyTitle="No expense entries recorded"
-            emptyDescription="Record daily operating costs using Simple or Detailed mode."
-          />
-        ) : (
-          <DataTable
-            data={income}
-            columns={incomeCols}
-            searchPlaceholder="Search income by party, category, reference..."
-            emptyTitle="No income entries yet"
-            emptyDescription="Payments collected from Window Projects and Hardware Sales appear here automatically."
-          />
-        )}
+        <div key={tab} className="animate-tab-enter">
+          {tab === 'expenses' ? (
+            <DataTable
+              data={expenses}
+              columns={expenseCols}
+              searchPlaceholder="Search expenses by category, description, payee..."
+              emptyTitle="No expense entries recorded"
+              emptyDescription="Record daily operating costs using Simple or Detailed mode."
+            />
+          ) : (
+            <DataTable
+              data={income}
+              columns={incomeCols}
+              searchPlaceholder="Search income by party, category, reference..."
+              emptyTitle="No income entries yet"
+              emptyDescription="Payments collected from Window Projects and Hardware Sales appear here automatically."
+            />
+          )}
+        </div>
       </Panel>
 
       {/* Add / Edit Expense Modal (Simple vs Detailed Mode) */}

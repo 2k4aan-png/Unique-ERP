@@ -421,6 +421,7 @@ export function AttendanceModule({
       </div>
 
       {/* TAB 1: DAILY ATTENDANCE */}
+      <div key={tab} className="animate-tab-enter">
       {tab === 'daily' && (
         <div className="space-y-4">
           {/* Date Selector & Daily Summary Cards */}
@@ -807,6 +808,7 @@ export function AttendanceModule({
           )}
         </Panel>
       )}
+      </div>
 
       {/* Add / Edit Employee Modal */}
       <Modal

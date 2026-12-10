@@ -514,6 +514,7 @@ export function ReportsModule({
       </Panel>
 
       {/* 3 Main Financial Statements */}
+      <div key={tab} className="animate-tab-enter space-y-6">
       {tab === 'statements' && (
         <ThreeFinancialStatementsView
           data={statements}
@@ -715,6 +716,7 @@ export function ReportsModule({
           />
         </Panel>
       )}
+      </div>
     </div>
   );
 }

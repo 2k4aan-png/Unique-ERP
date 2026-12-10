@@ -27,6 +27,7 @@ import {
   StatusText,
   Textarea,
 } from '../components/ui/Primitives';
+import { MinimalLoader } from '../components/ui/MinimalLoader';
 
 interface ClientsProjectsModuleProps {
   settings: BusinessSettings;
@@ -63,6 +64,7 @@ export function ClientsProjectsModule({
     materialUsage?: Array<Record<string, string>>;
     wastage: Array<Record<string, string>>;
   } | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
   const [detailTab, setDetailTab] = useState<'overview' | 'measurements' | 'documents' | 'payments' | 'timeline'>('overview');
 
   // Modals
@@ -206,12 +208,15 @@ export function ClientsProjectsModule({
     }
   };
 
-  const loadProjectDetail = async (id: string) => {
+  const loadProjectDetail = async (id: string, showSpinner = false) => {
+    if (showSpinner) setLoadingDetail(true);
     try {
       const res = await apiRequest<typeof projectDetail>(`/api/projects/${id}`);
       setProjectDetail(res);
     } catch (err) {
       onNotify((err as Error).message, 'error');
+    } finally {
+      if (showSpinner) setLoadingDetail(false);
     }
   };
 
@@ -221,7 +226,10 @@ export function ClientsProjectsModule({
 
   useEffect(() => {
     if (selectedProjectId) {
-      loadProjectDetail(selectedProjectId);
+      loadProjectDetail(selectedProjectId, true);
+    } else {
+      setProjectDetail(null);
+      setLoadingDetail(false);
     }
   }, [selectedProjectId]);
 
@@ -345,20 +353,30 @@ export function ClientsProjectsModule({
     setSubmitting(true);
     try {
       if (editingProjId) {
-        await apiRequest(`/api/projects/${editingProjId}`, { method: 'PUT', body: projForm });
+        const editedId = editingProjId;
+        await apiRequest(`/api/projects/${editedId}`, { method: 'PUT', body: projForm });
+        setShowProjModal(false);
+        setEditingProjId(null);
+        setProjForm({
+          customer_id: '', title: '', site_address: '', area: '', stage: 'New Enquiry',
+          rough_estimate: '', measurement_date: '', notes: '',
+        });
+        await Promise.all([
+          loadAll(),
+          selectedProjectId === editedId ? loadProjectDetail(editedId) : Promise.resolve(),
+        ]);
         onNotify('Project updated.');
-        if (selectedProjectId === editingProjId) await loadProjectDetail(editingProjId);
       } else {
         await apiRequest('/api/projects', { method: 'POST', body: projForm });
+        setShowProjModal(false);
+        setEditingProjId(null);
+        setProjForm({
+          customer_id: '', title: '', site_address: '', area: '', stage: 'New Enquiry',
+          rough_estimate: '', measurement_date: '', notes: '',
+        });
+        await loadAll();
         onNotify('Project created.');
       }
-      setShowProjModal(false);
-      setEditingProjId(null);
-      setProjForm({
-        customer_id: '', title: '', site_address: '', area: '', stage: 'New Enquiry',
-        rough_estimate: '', measurement_date: '', notes: '',
-      });
-      await loadAll();
     } catch (err) {
       onNotify((err as Error).message, 'error');
     } finally {
@@ -416,9 +434,11 @@ export function ClientsProjectsModule({
     try {
       await apiRequest(`/api/customers/${editingCustId}`, { method: 'PUT', body: custEditForm });
       setEditingCustId(null);
+      await Promise.all([
+        loadAll(),
+        selectedProjectId ? loadProjectDetail(selectedProjectId) : Promise.resolve(),
+      ]);
       onNotify('Customer details updated.');
-      await loadAll();
-      if (selectedProjectId) await loadProjectDetail(selectedProjectId);
     } catch (err) {
       onNotify((err as Error).message, 'error');
     } finally {
@@ -480,28 +500,44 @@ export function ClientsProjectsModule({
   };
 
   const handleUpdateEnquiryStatus = async (enquiryId: string, confirmation_status: string) => {
+    setEnquiries((prev) =>
+      prev.map((e) => (e.id === enquiryId ? { ...e, confirmation_status } : e))
+    );
     try {
       await apiRequest(`/api/enquiries/${enquiryId}`, {
         method: 'PUT',
         body: { confirmation_status },
       });
-      onNotify(`Enquiry marked "${confirmation_status}".`);
       await loadAll();
+      onNotify(`Enquiry marked "${confirmation_status}".`);
     } catch (err) {
+      await loadAll();
       onNotify((err as Error).message, 'error');
     }
   };
 
   const handleUpdateProjectStage = async (projectId: string, stage: string) => {
+    setProjects((prev) => prev.map((p) => (p.id === projectId ? { ...p, stage } : p)));
+    setProjectDetail((prev) =>
+      prev && prev.project.id === projectId
+        ? { ...prev, project: { ...prev.project, stage } }
+        : prev
+    );
     try {
       await apiRequest(`/api/projects/${projectId}`, {
         method: 'PUT',
         body: { stage },
       });
+      await Promise.all([
+        loadAll(),
+        selectedProjectId === projectId ? loadProjectDetail(projectId) : Promise.resolve(),
+      ]);
       onNotify(`Project stage updated to ${stage}.`);
-      await loadAll();
-      if (selectedProjectId === projectId) await loadProjectDetail(projectId);
     } catch (err) {
+      await Promise.all([
+        loadAll(),
+        selectedProjectId === projectId ? loadProjectDetail(projectId) : Promise.resolve(),
+      ]);
       onNotify((err as Error).message, 'error');
     }
   };
@@ -572,8 +608,7 @@ export function ClientsProjectsModule({
         measurement_date: todayISO(),
         notes: '',
       });
-      await loadProjectDetail(projectDetail.project.id);
-      await loadAll();
+      await Promise.all([loadProjectDetail(projectDetail.project.id), loadAll()]);
     } catch (err) {
       onNotify((err as Error).message, 'error');
     } finally {
@@ -632,8 +667,7 @@ export function ClientsProjectsModule({
         reference_no: '',
         notes: '',
       });
-      await loadProjectDetail(projectDetail.project.id);
-      await loadAll();
+      await Promise.all([loadProjectDetail(projectDetail.project.id), loadAll()]);
     } catch (err) {
       onNotify((err as Error).message, 'error');
     } finally {
@@ -645,9 +679,8 @@ export function ClientsProjectsModule({
     if (!projectDetail) return;
     try {
       await apiRequest(`/api/customer-payments/${payId}`, { method: 'DELETE' });
+      await Promise.all([loadProjectDetail(projectDetail.project.id), loadAll()]);
       onNotify(`Removed payment ${receiptNo}.`);
-      await loadProjectDetail(projectDetail.project.id);
-      await loadAll();
     } catch (err) {
       onNotify((err as Error).message, 'error');
     }
@@ -749,9 +782,8 @@ export function ClientsProjectsModule({
         },
       });
       setShowBillModal(false);
+      await Promise.all([loadProjectDetail(projectDetail.project.id), loadAll()]);
       onNotify('Total bill amount updated.');
-      await loadProjectDetail(projectDetail.project.id);
-      await loadAll();
     } catch (err) {
       onNotify((err as Error).message, 'error');
     } finally {
@@ -869,6 +901,10 @@ export function ClientsProjectsModule({
   };
 
   // ---------- PROJECT DETAIL VIEW ----------
+  if (selectedProjectId && (loadingDetail || !projectDetail || projectDetail.project.id !== selectedProjectId)) {
+    return <MinimalLoader label="Loading project details..." />;
+  }
+
   if (selectedProjectId && projectDetail) {
     const p = projectDetail.project;
     const billed = Number(p.final_billed_amount || 0);
@@ -2210,6 +2246,10 @@ export function ClientsProjectsModule({
       ),
     },
   ];
+
+  if (loading && projects.length === 0 && customers.length === 0 && enquiries.length === 0) {
+    return <MinimalLoader label="Loading clients & projects..." />;
+  }
 
   return (
     <div className="space-y-4 sm:space-y-5">

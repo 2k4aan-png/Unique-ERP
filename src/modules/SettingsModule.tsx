@@ -30,6 +30,7 @@ import {
   StatusText,
   Textarea,
 } from '../components/ui/Primitives';
+import { MinimalLoader } from '../components/ui/MinimalLoader';
 
 interface DbStatus {
   mode: 'google_sheets' | 'memory_sandbox';
@@ -63,6 +64,7 @@ export function SettingsModule({
   const [users, setUsers] = useState<AuthUser[]>([]);
   const [auditLogs, setAuditLogs] = useState<Array<Record<string, string>>>([]);
 
+  const [initialLoading, setInitialLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testingDb, setTestingDb] = useState(false);
   const [initingDb, setInitingDb] = useState(false);
@@ -121,6 +123,8 @@ export function SettingsModule({
       }
     } catch (err) {
       onNotify((err as Error).message, 'error');
+    } finally {
+      setInitialLoading(false);
     }
   };
 
@@ -342,6 +346,10 @@ export function SettingsModule({
     { id: 'database', label: 'Google Sheets DB', ownerOnly: true },
     { id: 'audit', label: 'Audit Log', ownerOnly: true },
   ];
+
+  if (initialLoading) {
+    return <MinimalLoader label="Loading settings..." />;
+  }
 
   return (
     <div className="space-y-6">

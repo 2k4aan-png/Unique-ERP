@@ -21,6 +21,7 @@ import {
   StatusText,
   Textarea,
 } from '../components/ui/Primitives';
+import { MinimalLoader } from '../components/ui/MinimalLoader';
 
 interface DailySummary {
   date: string;
@@ -410,6 +411,10 @@ export function IncomeExpensesModule({
     ],
     [settings.paymentMethods]
   );
+
+  if (loading && income.length === 0 && expenses.length === 0 && !daily.date) {
+    return <MinimalLoader label="Loading income & expenses..." />;
+  }
 
   return (
     <div className="space-y-6">

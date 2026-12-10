@@ -13,6 +13,7 @@ import {
   Panel,
   Select,
 } from '../components/ui/Primitives';
+import { MinimalLoader } from '../components/ui/MinimalLoader';
 
 export function SuppliersPurchasesModule({
   settings,
@@ -26,6 +27,7 @@ export function SuppliersPurchasesModule({
   const [purchases, setPurchases] = useState<Array<Record<string, string>>>([]);
   const [payments, setPayments] = useState<Array<Record<string, string>>>([]);
   const [inventory, setInventory] = useState<Array<Record<string, string>>>([]);
+  const [initialLoading, setInitialLoading] = useState(true);
 
   const [showSupModal, setShowSupModal] = useState(false);
   const [editingSupId, setEditingSupId] = useState('');
@@ -95,6 +97,8 @@ export function SuppliersPurchasesModule({
       setInventory(iRes.items);
     } catch (err) {
       onNotify((err as Error).message, 'error');
+    } finally {
+      setInitialLoading(false);
     }
   };
 
@@ -400,6 +404,10 @@ export function SuppliersPurchasesModule({
       ),
     },
   ];
+
+  if (initialLoading) {
+    return <MinimalLoader label="Loading suppliers & purchases..." />;
+  }
 
   return (
     <div className="space-y-5">

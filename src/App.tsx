@@ -12,11 +12,12 @@ import {
   Menu,
   X,
 } from 'lucide-react';
-import { apiRequest } from './lib/api';
+import { apiRequest, ApiActivityState, subscribeApiActivity } from './lib/api';
 import { isPrivatePreviewOrigin } from './lib/whatsapp';
 import { AuthUser, BusinessSettings, DEFAULT_BUSINESS_SETTINGS } from '../shared/types';
 import { DashboardModule } from './modules/DashboardModule';
 import { UniqueBrandLockup, UniqueBrandMark } from './components/BrandLogo';
+import { MinimalLoader, UpdatingOverlay } from './components/ui/MinimalLoader';
 
 const ClientsProjectsModule = lazy(() =>
   import('./modules/ClientsProjectsModule').then((m) => ({ default: m.ClientsProjectsModule }))
@@ -89,6 +90,15 @@ export default function App() {
   const [navFilter, setNavFilter] = useState<string | undefined>(undefined);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [apiActivity, setApiActivity] = useState<ApiActivityState>({
+    activeMutations: 0,
+    activeGets: 0,
+    isUpdating: false,
+  });
+
+  useEffect(() => {
+    return subscribeApiActivity(setApiActivity);
+  }, []);
 
   const notify = useCallback((message: string, tone: 'info' | 'error' = 'info') => {
     const id = Date.now() + Math.floor(Math.random() * 1000);
@@ -102,7 +112,7 @@ export default function App() {
     try {
       const res = await apiRequest<{
         settings: BusinessSettings;
-      }>('/api/settings');
+      }>('/api/settings', { silent: true });
       let nextSettings = res.settings;
 
       // Auto-learn the live public website domain (e.g. Vercel) so even bills generated
@@ -119,6 +129,7 @@ export default function App() {
           apiRequest<{ settings: BusinessSettings }>('/api/settings', {
             method: 'PUT',
             body: { publicAppUrl: publicOrigin },
+            silent: true,
           }).catch(() => {});
         }
       }
@@ -258,14 +269,7 @@ export default function App() {
           {activeNav === 'dashboard' ? (
             <DashboardModule onNavigate={handleNavigate} />
           ) : (
-            <Suspense
-              fallback={
-                <div className="space-y-4">
-                  <div className="h-12 bg-white border border-slate-200 rounded-xl animate-pulse" />
-                  <div className="h-64 bg-white border border-slate-200 rounded-xl animate-pulse" />
-                </div>
-              }
-            >
+            <Suspense fallback={<MinimalLoader label={`Loading ${currentNavMeta.label}...`} />}>
               {activeNav === 'clients-projects' && (
                 <ClientsProjectsModule
                   settings={settings}
@@ -313,6 +317,9 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {/* Global Minimalist Updating Overlay (shown while saving edits until fresh data loads) */}
+      <UpdatingOverlay visible={apiActivity.isUpdating} />
 
       {/* In-App Toast Stack (top-anchored on mobile to stay clear of bottom-right floating badges) */}
       {toasts.length > 0 && (

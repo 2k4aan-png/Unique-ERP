@@ -51,6 +51,15 @@ export function createApiApp(options?: { serverless?: boolean }): express.Expres
   }
   app.use(express.json({ limit: '15mb' }));
 
+  // Ensure post-mutation reads always bypass in-memory cache (crucial on multi-instance serverless like Vercel)
+  app.use((req, _res, next) => {
+    if (req.headers['x-fresh-read'] === '1' || req.query.fresh === '1') {
+      db.runWithFreshReads(() => next());
+    } else {
+      next();
+    }
+  });
+
   app.get(['/api', '/api/index', '/api/server'], (_req, res) => {
     res.json({ ok: true, sheetsConfigured: db.isGoogleSheetsActive() });
   });

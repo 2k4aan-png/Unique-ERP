@@ -26,6 +26,7 @@ import {
   Select,
   Textarea,
 } from '../components/ui/Primitives';
+import { MinimalLoader } from '../components/ui/MinimalLoader';
 
 interface RatesModuleProps {
   onNotify: (msg: string, tone?: 'info' | 'error') => void;
@@ -1140,7 +1141,7 @@ export function RatesModule({ onNotify }: RatesModuleProps) {
         subtitle="Save standard selling rates by Piece, Sq.Ft, Roll, Meter, Pair, or Kg. Use Bulk Add / Import Excel to enter many products at once."
       >
         {loading ? (
-          <div className="py-10 text-center text-xs text-slate-500">Loading saved rates...</div>
+          <MinimalLoader compact label="Loading saved rates..." />
         ) : (
           <DataTable
             data={filteredRates}

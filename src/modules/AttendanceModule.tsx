@@ -24,6 +24,7 @@ import {
   Panel,
   StatusText,
 } from '../components/ui/Primitives';
+import { MinimalLoader } from '../components/ui/MinimalLoader';
 
 type AttendanceStatus = 'Present' | 'Half-day' | 'Absent' | 'Leave';
 
@@ -508,11 +509,7 @@ export function AttendanceModule({
             }
           >
             {loading ? (
-              <div className="space-y-2.5 py-2">
-                {[1, 2, 3].map((i) => (
-                  <div key={i} className="h-12 rounded-lg bg-slate-100 animate-pulse" />
-                ))}
-              </div>
+              <MinimalLoader compact label="Loading attendance..." />
             ) : activeEmployees.length === 0 ? (
               <div className="border border-dashed border-slate-300 rounded-lg py-10 px-4 text-center bg-slate-50/50">
                 <p className="text-sm font-semibold text-slate-800">No employees added yet</p>

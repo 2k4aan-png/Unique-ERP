@@ -1,6 +1,7 @@
 import { google, sheets_v4 } from 'googleapis';
 import { GoogleAuth, JWT } from 'google-auth-library';
 import crypto from 'crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   SHEET_HEADERS,
   SHEET_NAMES,
@@ -48,7 +49,8 @@ export interface DatabaseAdapter {
 }
 
 const MAX_RETRIES = 4;
-const CACHE_TTL_MS = 45_000;
+const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME);
+const CACHE_TTL_MS = IS_SERVERLESS ? 3_000 : 8_000;
 
 function isMissingRangeError(err: unknown): boolean {
   const e = err as { code?: number; status?: number; response?: { status?: number }; message?: string };
@@ -264,6 +266,15 @@ export class GoogleSheetsDatabase implements DatabaseAdapter {
   private schemaReady = false;
   private schemaInitPromise: Promise<void> | null = null;
   private tabNumericIds = new Map<string, number>();
+  private freshReadStore = new AsyncLocalStorage<boolean>();
+
+  runWithFreshReads<T>(fn: () => T): T {
+    return this.freshReadStore.run(true, fn);
+  }
+
+  private isFreshRead(): boolean {
+    return this.freshReadStore.getStore() === true;
+  }
 
   constructor() {
     for (const sheet of SHEET_NAMES) {
@@ -605,7 +616,7 @@ export class GoogleSheetsDatabase implements DatabaseAdapter {
     }
 
     const now = Date.now();
-    const forceRefresh = Boolean(options?.forceRefresh);
+    const forceRefresh = Boolean(options?.forceRefresh) || this.isFreshRead();
     const missing: T[] = [];
 
     for (const sheet of sheets) {
@@ -670,15 +681,18 @@ export class GoogleSheetsDatabase implements DatabaseAdapter {
       return (this.sandboxStore.get(sheet) || []).map((r) => ({ ...r }));
     }
 
-    const cached = this.cache.get(sheet);
-    if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
-      return cached.rows.map((r) => ({ ...r }));
-    }
+    const forceFresh = this.isFreshRead();
+    if (!forceFresh) {
+      const cached = this.cache.get(sheet);
+      if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
+        return cached.rows.map((r) => ({ ...r }));
+      }
 
-    const pending = this.inFlightReads.get(sheet);
-    if (pending) {
-      const rows = await pending;
-      return rows.map((r) => ({ ...r }));
+      const pending = this.inFlightReads.get(sheet);
+      if (pending) {
+        const rows = await pending;
+        return rows.map((r) => ({ ...r }));
+      }
     }
 
     const sheetId = this.getSpreadsheetId();
@@ -758,23 +772,34 @@ export class GoogleSheetsDatabase implements DatabaseAdapter {
       return normalized.map((r) => ({ ...r }));
     }
 
-    await this.ensureSchemaReady();
-
     const sheetId = this.getSpreadsheetId();
     const lastCol = columnIndexToLetter(headers.length);
     const values = normalized.map((r) => recordToRowArray(headers, r));
 
-    await withRetry(
-      () =>
-        this.sheetsClient!.spreadsheets.values.append({
-          spreadsheetId: sheetId,
-          range: `'${sheet}'!A:${lastCol}`,
-          valueInputOption: 'RAW',
-          insertDataOption: 'INSERT_ROWS',
-          requestBody: { values },
-        }),
-      `insertMany:${sheet}`
-    );
+    const appendRows = () =>
+      withRetry(
+        () =>
+          this.sheetsClient!.spreadsheets.values.append({
+            spreadsheetId: sheetId,
+            range: `'${sheet}'!A:${lastCol}`,
+            valueInputOption: 'RAW',
+            insertDataOption: 'INSERT_ROWS',
+            requestBody: { values },
+          }),
+        `insertMany:${sheet}`
+      );
+
+    try {
+      await appendRows();
+      this.schemaReady = true;
+    } catch (err) {
+      if (!this.schemaReady && isMissingRangeError(err)) {
+        await this.ensureSchemaReady();
+        await appendRows();
+      } else {
+        throw err;
+      }
+    }
 
     this.invalidateCache(sheet);
     return normalized.map((r) => ({ ...r }));
@@ -797,20 +822,32 @@ export class GoogleSheetsDatabase implements DatabaseAdapter {
       return { ...updated };
     }
 
-    await this.ensureSchemaReady();
-
     // Bypass cache to get exact row index before update
     this.invalidateCache(sheet);
     const sheetId = this.getSpreadsheetId();
     const lastCol = columnIndexToLetter(headers.length);
-    const resp = await withRetry(
-      () =>
-        this.sheetsClient!.spreadsheets.values.get({
-          spreadsheetId: sheetId,
-          range: `'${sheet}'!A2:${lastCol}`,
-        }),
-      `updateLookup:${sheet}`
-    );
+    const fetchRows = () =>
+      withRetry(
+        () =>
+          this.sheetsClient!.spreadsheets.values.get({
+            spreadsheetId: sheetId,
+            range: `'${sheet}'!A2:${lastCol}`,
+          }),
+        `updateLookup:${sheet}`
+      );
+
+    let resp;
+    try {
+      resp = await fetchRows();
+      this.schemaReady = true;
+    } catch (err) {
+      if (!this.schemaReady && isMissingRangeError(err)) {
+        await this.ensureSchemaReady();
+        resp = await fetchRows();
+      } else {
+        throw err;
+      }
+    }
 
     const rows = resp.data.values || [];
     const foundIdx = rows.findIndex((r) => String(r[0] ?? '') === id);
@@ -825,19 +862,24 @@ export class GoogleSheetsDatabase implements DatabaseAdapter {
     }
 
     const sheetRowNumber = foundIdx + 2;
+    const updatedRowArr = recordToRowArray(headers, updated);
     await withRetry(
       () =>
         this.sheetsClient!.spreadsheets.values.update({
           spreadsheetId: sheetId,
           range: `'${sheet}'!A${sheetRowNumber}:${lastCol}${sheetRowNumber}`,
           valueInputOption: 'RAW',
-          requestBody: { values: [recordToRowArray(headers, updated)] },
+          requestBody: { values: [updatedRowArr] },
         }),
       `updateRow:${sheet}:${sheetRowNumber}`
     );
 
-    this.invalidateCache(sheet);
-    return updated;
+    // Immediately populate cache with the freshly updated rows so same-instance reads are instant & accurate
+    const freshRecords = rows
+      .map((row, idx) => (idx === foundIdx ? updated : rowArrayToRecord(headers, row.map((v) => String(v ?? '')))))
+      .filter((rec) => Object.values(rec).some((v) => String(v ?? '').trim() !== ''));
+    this.cache.set(sheet, { rows: freshRecords, fetchedAt: Date.now() });
+    return { ...updated };
   }
 
   async deleteById(sheet: SheetName, id: string): Promise<boolean> {
@@ -849,7 +891,6 @@ export class GoogleSheetsDatabase implements DatabaseAdapter {
       return true;
     }
 
-    await this.ensureSchemaReady();
     this.invalidateCache(sheet);
     const spreadsheetId = this.getSpreadsheetId();
 

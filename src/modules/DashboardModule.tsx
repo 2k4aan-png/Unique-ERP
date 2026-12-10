@@ -18,6 +18,7 @@ import {
 import { apiRequest, onApiMutation } from '../lib/api';
 import { formatINR, todayISO } from '../../shared/types';
 import { Button, Panel, StatusText } from '../components/ui/Primitives';
+import { MinimalLoader } from '../components/ui/MinimalLoader';
 
 export interface DashboardData {
   period: string;
@@ -229,21 +230,7 @@ export function DashboardModule({
   }, [data]);
 
   if (loading && !data) {
-    return (
-      <div className="space-y-4 sm:space-y-5">
-        <div className="h-14 bg-white border border-slate-200 rounded-xl animate-pulse" />
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-          {[1, 2, 3, 4].map((i) => (
-            <div key={i} className="h-32 bg-white border border-slate-200 rounded-xl animate-pulse" />
-          ))}
-        </div>
-        <div className="h-24 bg-white border border-slate-200 rounded-xl animate-pulse" />
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <div className="lg:col-span-2 h-80 bg-white border border-slate-200 rounded-xl animate-pulse" />
-          <div className="h-80 bg-white border border-slate-200 rounded-xl animate-pulse" />
-        </div>
-      </div>
-    );
+    return <MinimalLoader label="Loading dashboard..." />;
   }
 
   if (error && !data) {

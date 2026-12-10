@@ -36,6 +36,7 @@ import {
   Select,
   StatusText,
 } from '../components/ui/Primitives';
+import { MinimalLoader } from '../components/ui/MinimalLoader';
 
 interface HardwareSalesModuleProps {
   user: AuthUser;
@@ -75,6 +76,7 @@ export function HardwareSalesModule({ user, settings, onSettingsUpdated, onNotif
   const [savedRates, setSavedRates] = useState<SavedRateOption[]>([]);
   const [customers, setCustomers] = useState<Array<Record<string, string>>>([]);
   const [sales, setSales] = useState<SaleRecord[]>([]);
+  const [initialLoading, setInitialLoading] = useState(true);
 
   // Direct add-product form state
   const [quickName, setQuickName] = useState('');
@@ -161,6 +163,8 @@ export function HardwareSalesModule({ user, settings, onSettingsUpdated, onNotif
       setSales(salesRes.sales || []);
     } catch (err) {
       onNotify((err as Error).message, 'error');
+    } finally {
+      setInitialLoading(false);
     }
   };
 
@@ -705,6 +709,10 @@ export function HardwareSalesModule({ user, settings, onSettingsUpdated, onNotif
       },
     },
   ];
+
+  if (initialLoading) {
+    return <MinimalLoader label="Loading hardware billing..." />;
+  }
 
   return (
     <div className="space-y-5">

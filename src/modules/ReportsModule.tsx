@@ -5,6 +5,7 @@ import { apiRequest } from '../lib/api';
 import { exportRowsToCsv, exportRowsToExcel } from '../lib/pdf';
 import { formatDateDDMMYYYY, formatINR, todayISO } from '../../shared/types';
 import { Button, DataTable, Panel, StatusText } from '../components/ui/Primitives';
+import { MinimalLoader } from '../components/ui/MinimalLoader';
 import {
   AssetsAccountsManager,
   FinancialStatementsData,
@@ -430,6 +431,10 @@ export function ReportsModule({
     { id: 'expenses', label: 'Expenses' },
     { id: 'profitability', label: 'Project Profitability' },
   ];
+
+  if (loading && !statements) {
+    return <MinimalLoader label="Loading reports..." />;
+  }
 
   return (
     <div className="space-y-6">

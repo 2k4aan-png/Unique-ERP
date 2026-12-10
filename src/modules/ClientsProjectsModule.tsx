@@ -154,7 +154,7 @@ export function ClientsProjectsModule({
     title: '',
     site_address: '',
     area: '',
-    stage: 'New Enquiry',
+    stage: (settings.projectStages || []).filter((s) => s.active).sort((a, b) => a.order - b.order)[0]?.name || '',
     rough_estimate: '',
     measurement_date: '',
     notes: '',
@@ -192,6 +192,7 @@ export function ClientsProjectsModule({
     () => (settings.projectStages || []).filter((s) => s.active).sort((a, b) => a.order - b.order),
     [settings.projectStages]
   );
+  const defaultStageName = activeStages[0]?.name || '';
 
   const loadAll = async () => {
     setLoading(true);
@@ -238,31 +239,6 @@ export function ClientsProjectsModule({
 
   const filteredProjects = useMemo(() => {
     if (stageFilter === 'all') return projects;
-    if (stageFilter === 'awaiting') {
-      return projects.filter((p) => ['New Enquiry', 'Rough Estimate Given', 'Customer Interested'].includes(p.stage));
-    }
-    if (stageFilter === 'measurement') {
-      return projects.filter((p) =>
-        ['Customer Confirmed', 'Measurement Pending', 'Measurement Scheduled'].includes(p.stage)
-      );
-    }
-    if (stageFilter === 'quoted') {
-      return projects.filter((p) =>
-        ['First Quotation Sent', 'Revision Requested', 'Revised Quotation Sent'].includes(p.stage)
-      );
-    }
-    if (stageFilter === 'advance') return projects.filter((p) => p.stage === 'Final Quotation Approved');
-    if (stageFilter === 'fabrication') {
-      return projects.filter((p) =>
-        ['Material Procurement', 'Material Issued', 'Fabrication in Progress'].includes(p.stage)
-      );
-    }
-    if (stageFilter === 'installation') {
-      return projects.filter((p) =>
-        ['Fabrication Completed', 'Quality Checking', 'Ready for Installation', 'Installation Scheduled'].includes(p.stage)
-      );
-    }
-    if (stageFilter === 'bill_pending') return projects.filter((p) => p.stage === 'Installation Completed');
     if (stageFilter === 'outstanding') return projects.filter((p) => Number(p.outstanding_balance || 0) > 0.01);
     return projects.filter((p) => p.stage === stageFilter);
   }, [projects, stageFilter]);
@@ -361,7 +337,7 @@ export function ClientsProjectsModule({
         setShowProjModal(false);
         setEditingProjId(null);
         setProjForm({
-          customer_id: '', title: '', site_address: '', area: '', stage: 'New Enquiry',
+          customer_id: '', title: '', site_address: '', area: '', stage: defaultStageName,
           rough_estimate: '', measurement_date: '', notes: '',
         });
         await Promise.all([
@@ -370,11 +346,14 @@ export function ClientsProjectsModule({
         ]);
         onNotify('Project updated.');
       } else {
-        await apiRequest('/api/projects', { method: 'POST', body: projForm });
+        await apiRequest('/api/projects', {
+          method: 'POST',
+          body: { ...projForm, stage: projForm.stage || defaultStageName },
+        });
         setShowProjModal(false);
         setEditingProjId(null);
         setProjForm({
-          customer_id: '', title: '', site_address: '', area: '', stage: 'New Enquiry',
+          customer_id: '', title: '', site_address: '', area: '', stage: defaultStageName,
           rough_estimate: '', measurement_date: '', notes: '',
         });
         await loadAll();
@@ -394,7 +373,7 @@ export function ClientsProjectsModule({
       title: proj.title || '',
       site_address: proj.site_address || '',
       area: proj.area || '',
-      stage: proj.stage || 'New Enquiry',
+      stage: proj.stage || defaultStageName,
       rough_estimate: proj.rough_estimate || '',
       measurement_date: proj.measurement_date || '',
       notes: proj.notes || '',
@@ -949,8 +928,8 @@ export function ClientsProjectsModule({
 
     return (
       <div className="space-y-4 sm:space-y-5">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl p-4 sm:px-5">
-          <div className="flex items-start sm:items-center gap-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl p-4 sm:px-5">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
             <Button variant="secondary" size="sm" onClick={() => setSelectedProjectId('')}>
               <ArrowLeft className="w-4 h-4" />
               Back
@@ -959,59 +938,37 @@ export function ClientsProjectsModule({
               <h2 className="text-base font-bold text-slate-900 truncate">
                 {p.project_ref} · {p.title}
               </h2>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-slate-500 truncate">
                 {projectDetail.customer?.name} · {projectDetail.customer?.mobile} · {p.site_address || p.area || 'Bengaluru'}
               </p>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <Select
               value={p.stage}
               onChange={(e) => handleUpdateProjectStage(p.id, e.target.value)}
               className="w-full sm:w-52 min-h-[38px] text-xs font-medium"
             >
-              {activeStages.map((st) => (
+              {p.stage && !activeStages.some((st) => st.name === p.stage) && (
+                <option value={p.stage} disabled>
+                  {p.stage} (Disabled)
+                </option>
+              )}
+              {activeStages.map((st, idx) => (
                 <option key={st.id} value={st.name}>
-                  {st.order}. {st.name}
+                  {idx + 1}. {st.name}
                 </option>
               ))}
             </Select>
-            <Button variant="secondary" size="sm" onClick={openBillModal}>
-              <Pencil className="w-3.5 h-3.5" />
-              Update Bill Amount
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => {
-                setEditingPayId(null);
-                setShowPayModal(true);
-              }}
-            >
-              <CreditCard className="w-3.5 h-3.5" />
-              Record Payment
-            </Button>
-            <Button
-              size="sm"
-              onClick={() => {
-                setUploadPdfDate(todayISO());
-                setUploadPdfFile(null);
-                setUploadPdfNotes('');
-                setShowUploadPdfModal(true);
-              }}
-            >
-              <Upload className="w-3.5 h-3.5" />
-              Upload PDF
-            </Button>
             <Button
               variant="ghost"
               size="sm"
               onClick={() => setConfirmDeleteProj({ id: p.id, ref: p.project_ref })}
-              className="text-red-600 hover:bg-red-50 hover:text-red-700"
+              className="text-red-600 hover:bg-red-50 hover:text-red-700 shrink-0"
               title="Delete project and its linked cash flows"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              Delete Project
+              <span className="hidden sm:inline">Delete</span>
             </Button>
           </div>
         </div>
@@ -1024,18 +981,9 @@ export function ClientsProjectsModule({
               {p.rough_estimate ? formatINR(p.rough_estimate) : 'Not entered'}
             </p>
           </div>
-          <div className="bg-white border border-slate-900/20 rounded-xl p-3.5 sm:p-4 flex items-start justify-between gap-2">
-            <div>
-              <p className="text-xs text-slate-600 font-medium">Total Bill Amount</p>
-              <p className="text-base font-bold text-slate-950 font-num mt-1">{formatINR(billed)}</p>
-            </div>
-            <button
-              type="button"
-              onClick={openBillModal}
-              className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer shrink-0"
-            >
-              Edit
-            </button>
+          <div className="bg-white border border-slate-900/20 rounded-xl p-3.5 sm:p-4">
+            <p className="text-xs text-slate-600 font-medium">Total Bill Amount</p>
+            <p className="text-base font-bold text-slate-950 font-num mt-1">{formatINR(billed)}</p>
           </div>
           <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4">
             <p className="text-xs text-slate-500">Total Paid</p>
@@ -1087,7 +1035,6 @@ export function ClientsProjectsModule({
                     Update Bill Amount
                   </Button>
                   <Button
-                    variant="secondary"
                     size="sm"
                     onClick={() => {
                       setEditingPayId(null);
@@ -1096,6 +1043,19 @@ export function ClientsProjectsModule({
                   >
                     <CreditCard className="w-3.5 h-3.5" />
                     Record Payment
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setUploadPdfDate(todayISO());
+                      setUploadPdfFile(null);
+                      setUploadPdfNotes('');
+                      setShowUploadPdfModal(true);
+                    }}
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    Upload PDF
                   </Button>
                 </div>
               }
@@ -1145,25 +1105,11 @@ export function ClientsProjectsModule({
               )}
 
               {summaryExtract.lines.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-slate-300 p-5 text-center space-y-2">
-                  <p className="text-xs text-slate-600">
-                    Enter the Total Bill Amount, record customer payments, and upload your bill PDF to view it anytime.
+                uploadedPdfs.length === 0 && billed === 0 && activePayments.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-2">
+                    No bill amount, PDF, or payments added yet. Use the buttons above to get started.
                   </p>
-                  <div className="flex flex-wrap justify-center gap-2 pt-1">
-                    <Button variant="secondary" size="sm" onClick={openBillModal}>
-                      Update Bill Amount
-                    </Button>
-                    <Button
-                      size="sm"
-                      onClick={() => {
-                        setEditingPayId(null);
-                        setShowPayModal(true);
-                      }}
-                    >
-                      Record Payment
-                    </Button>
-                  </div>
-                </div>
+                ) : null
               ) : (
                 <div className="overflow-x-auto border border-slate-200 rounded-lg">
                   <table className="w-full text-left text-xs border-collapse">
@@ -1220,22 +1166,12 @@ export function ClientsProjectsModule({
               )}
 
               {/* Financial & Payment Summary Strip */}
-              <div className="mt-4 grid grid-cols-1 lg:grid-cols-2 gap-4 pt-4 border-t border-slate-200">
+              <div className={`${summaryExtract.lines.length > 0 || uploadedPdfs.length > 0 ? 'mt-4 pt-4 border-t border-slate-200' : ''} grid grid-cols-1 lg:grid-cols-2 gap-4`}>
                 <div>
                   <div className="flex items-center justify-between mb-2">
                     <h4 className="text-xs font-semibold text-slate-900 uppercase tracking-wide">
                       Payments Recorded ({activePayments.length})
                     </h4>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingPayId(null);
-                        setShowPayModal(true);
-                      }}
-                      className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer"
-                    >
-                      + Record Payment
-                    </button>
                   </div>
                   {activePayments.length === 0 ? (
                     <p className="text-xs text-slate-500">No payments recorded yet.</p>
@@ -2033,8 +1969,13 @@ export function ClientsProjectsModule({
                   value={projForm.stage}
                   onChange={(e) => setProjForm({ ...projForm, stage: e.target.value })}
                 >
-                  {activeStages.map((s) => (
-                    <option key={s.id} value={s.name}>{s.order}. {s.name}</option>
+                  {projForm.stage && !activeStages.some((s) => s.name === projForm.stage) && (
+                    <option value={projForm.stage} disabled>
+                      {projForm.stage} (Disabled)
+                    </option>
+                  )}
+                  {activeStages.map((s, idx) => (
+                    <option key={s.id} value={s.name}>{idx + 1}. {s.name}</option>
                   ))}
                 </Select>
               </div>
@@ -2311,7 +2252,25 @@ export function ClientsProjectsModule({
             <Plus className="w-3.5 h-3.5" />
             New Customer / Enquiry
           </Button>
-          <Button variant="secondary" size="sm" onClick={() => setShowProjModal(true)} className="w-full sm:w-auto">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              setEditingProjId(null);
+              setProjForm({
+                customer_id: '',
+                title: '',
+                site_address: '',
+                area: '',
+                stage: defaultStageName,
+                rough_estimate: '',
+                measurement_date: '',
+                notes: '',
+              });
+              setShowProjModal(true);
+            }}
+            className="w-full sm:w-auto"
+          >
             <Plus className="w-3.5 h-3.5" />
             New Project
           </Button>
@@ -2320,13 +2279,13 @@ export function ClientsProjectsModule({
 
       <div key={viewTab} className="animate-tab-enter">
       {viewTab === 'projects' && (
-        <Panel title="Window & Aluminium Projects" subtitle="Click any project to manage measurements, E/FE/B quotations, payments, and timeline.">
+        <Panel title="Window & Aluminium Projects" subtitle="Click any project to manage measurements, bills, payments, and timeline.">
           <DataTable
             data={filteredProjects}
             columns={projectCols}
             searchPlaceholder="Search by project ref, customer, area..."
             emptyTitle={loading ? 'Loading projects...' : 'No projects yet'}
-            emptyDescription="Record a customer enquiry or create a project directly to begin tracking measurements, quotations, fabrication, and installation."
+            emptyDescription="Record a customer enquiry or create a project directly to begin tracking measurements, bills, and payments."
             emptyAction={<Button size="sm" onClick={() => openUnifiedEnquiryModal(true)}>New Customer / Enquiry</Button>}
             toolbarExtra={
               <Select
@@ -2335,16 +2294,13 @@ export function ClientsProjectsModule({
                 className="w-full sm:w-52 min-h-[42px] sm:min-h-[38px] text-sm sm:text-xs"
               >
                 <option value="all">All Stages</option>
-                <option value="awaiting">Awaiting Confirmation</option>
-                <option value="measurement">Measurements Pending</option>
-                <option value="quoted">Quotes Awaiting Approval</option>
-                <option value="advance">Advances Pending</option>
-                <option value="fabrication">Fabrication in Progress</option>
-                <option value="installation">Installation Pending</option>
-                <option value="bill_pending">Final Bills Pending</option>
-                <option value="outstanding">Outstanding Payments</option>
-                {activeStages.map((s) => (
-                  <option key={s.id} value={s.name}>{s.name}</option>
+                {stageFilter === 'outstanding' && (
+                  <option value="outstanding">Outstanding Balance Due</option>
+                )}
+                {activeStages.map((s, idx) => (
+                  <option key={s.id} value={s.name}>
+                    {idx + 1}. {s.name}
+                  </option>
                 ))}
               </Select>
             }
@@ -2664,9 +2620,14 @@ export function ClientsProjectsModule({
             </div>
             <div>
               <FieldLabel>Stage</FieldLabel>
-              <Select value={projForm.stage} onChange={(e) => setProjForm({ ...projForm, stage: e.target.value })}>
-                {activeStages.map((s) => (
-                  <option key={s.id} value={s.name}>{s.order}. {s.name}</option>
+              <Select value={projForm.stage || defaultStageName} onChange={(e) => setProjForm({ ...projForm, stage: e.target.value })}>
+                {projForm.stage && !activeStages.some((s) => s.name === projForm.stage) && (
+                  <option value={projForm.stage} disabled>
+                    {projForm.stage} (Disabled)
+                  </option>
+                )}
+                {activeStages.map((s, idx) => (
+                  <option key={s.id} value={s.name}>{idx + 1}. {s.name}</option>
                 ))}
               </Select>
             </div>

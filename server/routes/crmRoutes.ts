@@ -93,7 +93,7 @@ const projectSchema = z.object({
   title: z.string().trim().min(1, 'Project title is required'),
   site_address: z.string().trim().optional().default(''),
   area: z.string().trim().optional().default(''),
-  stage: z.string().trim().optional().default('New Enquiry'),
+  stage: z.string().trim().optional().default(''),
   rough_estimate: z.union([z.number(), z.string()]).optional().default('0'),
   measurement_date: z.string().trim().optional().default(''),
   installation_date: z.string().trim().optional().default(''),
@@ -355,7 +355,13 @@ crmRouter.post('/enquiries', async (req: AuthedRequest, res) => {
 
       if (!projectId && parsed.data.create_project) {
         const projectRef = await db.nextSequence('PRJ', 'PRJ', 4);
-        const initialStage = roughNum > 0 ? 'Rough Estimate Given' : 'New Enquiry';
+        const settings = await db.getBusinessSettings();
+        const enabledStages = (settings.projectStages || [])
+          .filter((st) => st.active)
+          .sort((a, b) => a.order - b.order);
+        const roughStage = enabledStages.find((st) => st.name === 'Rough Estimate Given');
+        const initialStage =
+          (roughNum > 0 && roughStage ? roughStage.name : enabledStages[0]?.name) || 'New Enquiry';
         createdProject = await db.insert('Projects', {
           id: crypto.randomUUID(),
           project_ref: projectRef,
@@ -607,6 +613,14 @@ crmRouter.post('/projects', async (req: AuthedRequest, res) => {
       if (!cust) throw new Error('Customer not found');
       const now = new Date().toISOString();
       const projectRef = await db.nextSequence('PRJ', 'PRJ', 4);
+      let resolvedStage = parsed.data.stage;
+      if (!resolvedStage) {
+        const settings = await db.getBusinessSettings();
+        const enabledStages = (settings.projectStages || [])
+          .filter((st) => st.active)
+          .sort((a, b) => a.order - b.order);
+        resolvedStage = enabledStages[0]?.name || 'New Enquiry';
+      }
       const row = await db.insert('Projects', {
         id: crypto.randomUUID(),
         project_ref: projectRef,
@@ -614,7 +628,7 @@ crmRouter.post('/projects', async (req: AuthedRequest, res) => {
         title: parsed.data.title,
         site_address: parsed.data.site_address || cust.site_address || cust.address,
         area: parsed.data.area || cust.area,
-        stage: parsed.data.stage,
+        stage: resolvedStage,
         rough_estimate: String(parsed.data.rough_estimate || ''),
         quoted_amount: '0.00',
         approved_amount: '0.00',
@@ -622,7 +636,7 @@ crmRouter.post('/projects', async (req: AuthedRequest, res) => {
         collected_amount: '0.00',
         measurement_date: parsed.data.measurement_date,
         installation_date: parsed.data.installation_date,
-        timeline_json: appendTimeline('', `Project ${projectRef} created (${parsed.data.stage})`, req.user!.fullName),
+        timeline_json: appendTimeline('', `Project ${projectRef} created (${resolvedStage})`, req.user!.fullName),
         notes: parsed.data.notes,
         status: 'ACTIVE',
         created_at: now,

@@ -67,6 +67,7 @@ export interface DashboardData {
     installationPending: number;
     finalBillsPending: number;
     outstandingPaymentsCount: number;
+    stageCounts?: Array<{ id: string; name: string; order: number; count: number }>;
   };
   inventorySummary: {
     totalProducts: number;
@@ -207,16 +208,8 @@ export function DashboardModule({
     const collectionRate = totalBilledAndDue > 0 ? Math.min(100, Math.round((s.totalCustomerCollections / totalBilledAndDue) * 100)) : 0;
     const grossMarginPct = s.combinedSalesExclGst > 0 ? Math.round((f.estimatedGrossProfit / s.combinedSalesExclGst) * 100) : 0;
     const netMarginPct = s.combinedSalesExclGst > 0 ? Math.round((f.estimatedNetProfit / s.combinedSalesExclGst) * 100) : 0;
-    const totalPipelineOpen =
-      op.newEnquiries +
-      op.awaitingConfirmation +
-      op.measurementsPending +
-      op.quotationsAwaitingApproval +
-      op.advancesPending +
-      op.fabricationInProgress +
-      op.installationPending +
-      op.finalBillsPending +
-      op.outstandingPaymentsCount;
+    const stageList = op.stageCounts || [];
+    const totalPipelineOpen = stageList.reduce((sum, st) => sum + st.count, 0);
     const healthyStockCount = Math.max(0, inv.totalProducts - inv.lowStockCount - inv.outOfStockCount);
     const healthyStockPct = inv.totalProducts > 0 ? Math.round((healthyStockCount / inv.totalProducts) * 100) : 100;
     return {
@@ -247,17 +240,12 @@ export function DashboardModule({
   if (!data || !metrics) return null;
   const { salesSummary: s, financialSummary: f, operational: op, inventorySummary: inv } = data;
 
-  const pipelineStages = [
-    { label: 'New Enquiries', count: op.newEnquiries, tab: 'clients-projects', filter: 'enquiries' },
-    { label: 'Awaiting Confirmation', count: op.awaitingConfirmation, tab: 'clients-projects', filter: 'awaiting' },
-    { label: 'Measurements Pending', count: op.measurementsPending, tab: 'clients-projects', filter: 'measurement' },
-    { label: 'Quotes for Approval', count: op.quotationsAwaitingApproval, tab: 'clients-projects', filter: 'quoted' },
-    { label: 'Advances Pending', count: op.advancesPending, tab: 'clients-projects', filter: 'advance' },
-    { label: 'In Fabrication', count: op.fabricationInProgress, tab: 'clients-projects', filter: 'fabrication' },
-    { label: 'Installation Pending', count: op.installationPending, tab: 'clients-projects', filter: 'installation' },
-    { label: 'Final Bills Pending', count: op.finalBillsPending, tab: 'clients-projects', filter: 'bill_pending' },
-    { label: 'Payment Follow-ups', count: op.outstandingPaymentsCount, tab: 'clients-projects', filter: 'outstanding' },
-  ];
+  const pipelineStages = (op.stageCounts || []).map((st) => ({
+    label: st.name,
+    count: st.count,
+    tab: 'clients-projects',
+    filter: st.name,
+  }));
 
   const chartHeight = 252;
 

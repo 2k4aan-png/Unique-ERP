@@ -981,27 +981,30 @@ hrFinanceRouter.get('/dashboard', async (req, res) => {
     const refDate = String(req.query.date || todayISO());
     const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
 
-    const batch = await db.getMany(
-      [
-        'Projects',
-        'Enquiries',
-        'Window_Documents',
-        'Hardware_Sales',
-        'Hardware_Sale_Items',
-        'Customer_Payments',
-        'Inventory_Master',
-        'Purchases',
-        'Supplier_Payments',
-        'Job_Material_Issues',
-        'Wastage',
-        'Payroll',
-        'Expense_Entries',
-        'Income_Entries',
-        'Piecework_Records',
-        'Customers',
-      ] as const,
-      { forceRefresh }
-    );
+    const [batch, businessSettings] = await Promise.all([
+      db.getMany(
+        [
+          'Projects',
+          'Enquiries',
+          'Window_Documents',
+          'Hardware_Sales',
+          'Hardware_Sale_Items',
+          'Customer_Payments',
+          'Inventory_Master',
+          'Purchases',
+          'Supplier_Payments',
+          'Job_Material_Issues',
+          'Wastage',
+          'Payroll',
+          'Expense_Entries',
+          'Income_Entries',
+          'Piecework_Records',
+          'Customers',
+        ] as const,
+        { forceRefresh }
+      ),
+      db.getBusinessSettings(),
+    ]);
 
     const projects = batch.Projects;
     const enquiries = batch.Enquiries;
@@ -1204,6 +1207,17 @@ hrFinanceRouter.get('/dashboard', async (req, res) => {
     const estimatedGrossProfit = totalRevenueExclGst - totalMaterialConsumedCost;
     const estimatedNetProfit = estimatedGrossProfit - payrollWagesInPeriod - operatingExpensesInPeriod;
 
+    // Enabled workflow stage counts strictly matching Settings -> Workflow Stages
+    const enabledStages = (businessSettings.projectStages || [])
+      .filter((st) => st.active)
+      .sort((a, b) => a.order - b.order);
+    const stageCounts = enabledStages.map((st) => ({
+      id: st.id,
+      name: st.name,
+      order: st.order,
+      count: activeProjects.filter((p) => p.stage === st.name).length,
+    }));
+
     // Operational pipeline counts
     const operational = {
       newEnquiries: enquiries.filter((e) => e.status !== 'DELETED' && e.confirmation_status === 'Pending Review').length,
@@ -1227,6 +1241,7 @@ hrFinanceRouter.get('/dashboard', async (req, res) => {
       outstandingPaymentsCount:
         activeProjects.filter((p) => Number(p.final_billed_amount || 0) - Number(p.collected_amount || 0) > 0.01).length +
         activeHwSales.filter((h) => Number(h.outstanding_amount || 0) > 0.01).length,
+      stageCounts,
     };
 
     // Inventory snapshot

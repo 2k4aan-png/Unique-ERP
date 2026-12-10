@@ -22,21 +22,24 @@ const supplierSchema = z.object({
 
 const purchaseSchema = z.object({
   supplier_id: z.string().trim().min(1),
-  invoice_no: z.string().trim().min(1, 'Supplier invoice number is required'),
+  invoice_no: z.string().trim().optional().default(''),
   purchase_date: z.string().trim().optional(),
   gst_amount: z.coerce.number().min(0).default(0),
   paid_amount: z.coerce.number().min(0).default(0),
-  payment_method: z.string().trim().optional().default('Bank Transfer'),
+  payment_method: z.string().trim().optional().default('Cash'),
   notes: z.string().trim().optional().default(''),
+  is_opening_balance: z.boolean().optional().default(false),
   items: z
     .array(
       z.object({
-        inventory_id: z.string().trim().min(1),
-        qty: z.coerce.number().positive(),
-        purchase_rate: z.coerce.number().min(0),
+        description: z.string().trim().optional().default(''),
+        amount: z.coerce.number().min(0).optional(),
+        inventory_id: z.string().trim().optional(),
+        qty: z.coerce.number().positive().optional(),
+        purchase_rate: z.coerce.number().min(0).optional(),
       })
     )
-    .min(1, 'Add at least one purchased item'),
+    .min(1, 'Add at least one bill item or description'),
 });
 
 const supplierPaymentSchema = z.object({
@@ -124,68 +127,90 @@ hrFinanceRouter.post('/purchases', async (req: AuthedRequest, res) => {
 
       let subtotal = 0;
       const resolvedItems: Array<{
-        inventory_id: string;
-        item_code: string;
+        inventory_id?: string;
+        item_code?: string;
         item_name: string;
-        unit: string;
-        qty: number;
-        purchase_rate: number;
+        description: string;
+        unit?: string;
+        qty?: number;
+        purchase_rate?: number;
         line_total: number;
       }> = [];
 
       for (const line of d.items) {
-        const inv = await db.getById('Inventory_Master', line.inventory_id);
-        if (!inv) throw new Error(`Inventory item not found: ${line.inventory_id}`);
-        const lineTotal = Number((line.qty * line.purchase_rate).toFixed(2));
-        subtotal += lineTotal;
-        resolvedItems.push({
-          inventory_id: inv.id,
-          item_code: inv.item_code,
-          item_name: inv.item_name,
-          unit: inv.unit,
-          qty: line.qty,
-          purchase_rate: line.purchase_rate,
-          line_total: lineTotal,
-        });
+        if (line.inventory_id && line.inventory_id.trim()) {
+          const inv = await db.getById('Inventory_Master', line.inventory_id);
+          if (!inv) throw new Error(`Inventory item not found: ${line.inventory_id}`);
+          const qty = Number(line.qty || 1);
+          const rate = Number(line.purchase_rate || 0);
+          const lineTotal = Number((qty * rate).toFixed(2));
+          subtotal += lineTotal;
+          resolvedItems.push({
+            inventory_id: inv.id,
+            item_code: inv.item_code,
+            item_name: inv.item_name,
+            description: inv.item_name,
+            unit: inv.unit,
+            qty,
+            purchase_rate: rate,
+            line_total: lineTotal,
+          });
 
-        // Automatically increase inventory stock on purchase save
-        const nextStock = Number((Number(inv.available_stock || 0) + line.qty).toFixed(4));
-        await db.updateById('Inventory_Master', inv.id, {
-          available_stock: String(nextStock),
-          updated_at: now,
-        });
+          const nextStock = Number((Number(inv.available_stock || 0) + qty).toFixed(4));
+          await db.updateById('Inventory_Master', inv.id, {
+            available_stock: String(nextStock),
+            updated_at: now,
+          });
 
-        await db.insert('Stock_Transactions', {
-          id: crypto.randomUUID(),
-          tx_date: pDate,
-          inventory_id: inv.id,
-          item_code: inv.item_code,
-          item_name: inv.item_name,
-          tx_type: 'PURCHASE_IN',
-          direction: 'IN',
-          quantity: String(line.qty),
-          unit: inv.unit,
-          unit_cost: line.purchase_rate.toFixed(2),
-          reference_type: 'PURCHASE',
-          reference_id: purchaseId,
-          reference_no: purchaseNo,
-          project_id: '',
-          notes: `Purchase ${d.invoice_no} from ${supplier.supplier_name}`,
-          created_by: req.user!.fullName,
-          created_at: now,
-        });
+          await db.insert('Stock_Transactions', {
+            id: crypto.randomUUID(),
+            tx_date: pDate,
+            inventory_id: inv.id,
+            item_code: inv.item_code,
+            item_name: inv.item_name,
+            tx_type: 'PURCHASE_IN',
+            direction: 'IN',
+            quantity: String(qty),
+            unit: inv.unit,
+            unit_cost: rate.toFixed(2),
+            reference_type: 'PURCHASE',
+            reference_id: purchaseId,
+            reference_no: purchaseNo,
+            project_id: '',
+            notes: `Purchase ${d.invoice_no || purchaseNo} from ${supplier.supplier_name}`,
+            created_by: req.user!.fullName,
+            created_at: now,
+          });
+        } else {
+          const desc = (line.description || '').trim() || (d.is_opening_balance ? 'Brought Forward Balance' : '');
+          if (!desc) throw new Error('Please enter a description for each bill item');
+          const lineTotal =
+            line.amount !== undefined && Number.isFinite(line.amount)
+              ? Number(line.amount.toFixed(2))
+              : Number(((Number(line.qty || 1)) * (Number(line.purchase_rate || 0))).toFixed(2));
+          if (lineTotal <= 0) throw new Error('Bill item amount must be greater than 0');
+          subtotal += lineTotal;
+          resolvedItems.push({
+            item_name: desc,
+            description: desc,
+            line_total: lineTotal,
+          });
+        }
       }
 
       const totalAmount = Number((subtotal + d.gst_amount).toFixed(2));
       const paidAmount = Math.min(totalAmount, d.paid_amount);
       const outstanding = Math.max(0, Number((totalAmount - paidAmount).toFixed(2)));
+      const invoiceLabel = d.invoice_no.trim() || (d.is_opening_balance ? 'Brought Forward' : purchaseNo);
+      const summaryDesc = resolvedItems.map((it) => it.description || it.item_name).join(', ');
+      const finalNotes = d.notes.trim() || summaryDesc;
 
       const row = await db.insert('Purchases', {
         id: purchaseId,
         purchase_no: purchaseNo,
         supplier_id: supplier.id,
         supplier_name: supplier.supplier_name,
-        invoice_no: d.invoice_no,
+        invoice_no: invoiceLabel,
         purchase_date: pDate,
         items_json: JSON.stringify(resolvedItems),
         subtotal: subtotal.toFixed(2),
@@ -194,7 +219,7 @@ hrFinanceRouter.post('/purchases', async (req: AuthedRequest, res) => {
         paid_amount: paidAmount.toFixed(2),
         outstanding_amount: outstanding.toFixed(2),
         payment_method: d.payment_method,
-        notes: d.notes,
+        notes: finalNotes,
         status: 'ACTIVE',
         created_by: req.user!.fullName,
         created_at: now,
@@ -210,8 +235,8 @@ hrFinanceRouter.post('/purchases', async (req: AuthedRequest, res) => {
           payment_date: pDate,
           amount: paidAmount.toFixed(2),
           payment_method: d.payment_method,
-          reference_no: d.invoice_no,
-          notes: `Initial payment for ${purchaseNo}`,
+          reference_no: invoiceLabel,
+          notes: `Initial payment for ${invoiceLabel}`,
           status: 'ACTIVE',
           created_by: req.user!.fullName,
           created_at: now,
@@ -225,7 +250,7 @@ hrFinanceRouter.post('/purchases', async (req: AuthedRequest, res) => {
         action: 'CREATE_PURCHASE',
         entityType: 'Purchase',
         entityId: purchaseId,
-        summary: `Recorded purchase ${purchaseNo} (${supplier.supplier_name}) — ₹${totalAmount.toFixed(2)}`,
+        summary: `Recorded supplier bill ${purchaseNo} (${supplier.supplier_name}) — ₹${totalAmount.toFixed(2)}`,
       });
 
       return row;
@@ -1682,6 +1707,14 @@ hrFinanceRouter.put('/purchases/:id', async (req: AuthedRequest, res) => {
     total_amount: z.coerce.number().min(0).optional(),
     payment_method: z.string().trim().optional(),
     notes: z.string().trim().optional(),
+    items: z
+      .array(
+        z.object({
+          description: z.string().trim().min(1),
+          amount: z.coerce.number().positive(),
+        })
+      )
+      .optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -1693,13 +1726,32 @@ hrFinanceRouter.put('/purchases/:id', async (req: AuthedRequest, res) => {
       const cur = await db.getById('Purchases', req.params.id);
       if (!cur) throw new Error('Purchase record not found');
       const d = parsed.data;
-      const nextTotal = d.total_amount !== undefined ? d.total_amount : Number(cur.total_amount || 0);
+      const nextGst = d.gst_amount !== undefined ? d.gst_amount : Number(cur.gst_amount || 0);
+      let nextItemsJson = cur.items_json;
+      let nextSubtotal = Number(cur.subtotal || 0);
+      let nextTotal = d.total_amount !== undefined ? d.total_amount : Number(cur.total_amount || 0);
+
+      if (d.items && d.items.length > 0) {
+        const mapped = d.items.map((it) => ({
+          item_name: it.description,
+          description: it.description,
+          line_total: Number(it.amount.toFixed(2)),
+        }));
+        nextSubtotal = Number(mapped.reduce((s, it) => s + it.line_total, 0).toFixed(2));
+        nextTotal = Number((nextSubtotal + nextGst).toFixed(2));
+        nextItemsJson = JSON.stringify(mapped);
+      } else if (d.total_amount !== undefined) {
+        nextSubtotal = Math.max(0, Number((nextTotal - nextGst).toFixed(2)));
+      }
+
       const paid = Number(cur.paid_amount || 0);
       const nextOut = Math.max(0, Number((nextTotal - paid).toFixed(2)));
       return db.updateById('Purchases', cur.id, {
         invoice_no: d.invoice_no !== undefined ? d.invoice_no : cur.invoice_no,
         purchase_date: d.purchase_date || cur.purchase_date,
-        gst_amount: d.gst_amount !== undefined ? d.gst_amount.toFixed(2) : cur.gst_amount,
+        items_json: nextItemsJson,
+        subtotal: nextSubtotal.toFixed(2),
+        gst_amount: nextGst.toFixed(2),
         total_amount: nextTotal.toFixed(2),
         outstanding_amount: nextOut.toFixed(2),
         payment_method: d.payment_method || cur.payment_method,
@@ -1708,6 +1760,54 @@ hrFinanceRouter.put('/purchases/:id', async (req: AuthedRequest, res) => {
       });
     });
     res.json({ purchase: updated });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+hrFinanceRouter.put('/supplier-payments/:id', async (req: AuthedRequest, res) => {
+  const schema = z.object({
+    payment_date: z.string().trim().optional(),
+    amount: z.coerce.number().positive().optional(),
+    payment_method: z.string().trim().min(1).optional(),
+    reference_no: z.string().trim().optional(),
+    notes: z.string().trim().optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid supplier payment update' });
+    return;
+  }
+  try {
+    const updated = await db.withLock(async () => {
+      const cur = await db.getById('Supplier_Payments', req.params.id);
+      if (!cur) throw new Error('Supplier payment not found');
+      const d = parsed.data;
+      const next = await db.updateById('Supplier_Payments', cur.id, {
+        payment_date: d.payment_date || cur.payment_date,
+        amount: d.amount !== undefined ? d.amount.toFixed(2) : cur.amount,
+        payment_method: d.payment_method || cur.payment_method,
+        reference_no: d.reference_no !== undefined ? d.reference_no : cur.reference_no,
+        notes: d.notes !== undefined ? d.notes : cur.notes,
+      });
+      if (cur.purchase_id) {
+        const pur = await db.getById('Purchases', cur.purchase_id);
+        if (pur) {
+          const pays = (await db.getAll('Supplier_Payments')).filter(
+            (p) => p.purchase_id === pur.id && p.status !== 'REVERSED'
+          );
+          const totalPaid = pays.reduce((s, p) => s + Number(p.amount || 0), 0);
+          const totalAmt = Number(pur.total_amount || 0);
+          await db.updateById('Purchases', pur.id, {
+            paid_amount: totalPaid.toFixed(2),
+            outstanding_amount: Math.max(0, Number((totalAmt - totalPaid).toFixed(2))).toFixed(2),
+            updated_at: new Date().toISOString(),
+          });
+        }
+      }
+      return next;
+    });
+    res.json({ payment: updated });
   } catch (err) {
     res.status(400).json({ error: (err as Error).message });
   }
@@ -2624,4 +2724,596 @@ hrFinanceRouter.get('/financial-statements', async (req, res) => {
     res.status(500).json({ error: (err as Error).message });
   }
 });
+
+// ---------- TEAM HEAD & WORKER PAYROLL BOOK (SQFT / DAY / LUMPSUM + RUNNING LEDGER) ----------
+interface PayrollWorkLine {
+  product_name: string;
+  sqft: number;
+  rate: number;
+  amount: number;
+}
+
+interface PayrollWorkMeta {
+  entry_type: 'SQFT' | 'DAY' | 'LUMPSUM' | 'OPENING';
+  site_name: string;
+  lines?: PayrollWorkLine[];
+  days?: number;
+  daily_rate?: number;
+  note?: string;
+}
+
+const WORK_META_PREFIX = 'PWMETA:';
+const PAYROLL_EXP_TAG = (payrollId: string) => `[PAYROLL_LINK:${payrollId}]`;
+
+function parseWorkMeta(rec: Record<string, string>): PayrollWorkMeta {
+  const raw = String(rec.notes || '');
+  if (raw.startsWith(WORK_META_PREFIX)) {
+    try {
+      const parsed = JSON.parse(raw.slice(WORK_META_PREFIX.length)) as Partial<PayrollWorkMeta>;
+      return {
+        entry_type:
+          parsed.entry_type === 'DAY' ||
+          parsed.entry_type === 'LUMPSUM' ||
+          parsed.entry_type === 'OPENING'
+            ? parsed.entry_type
+            : 'SQFT',
+        site_name: parsed.site_name || '',
+        lines: Array.isArray(parsed.lines) ? parsed.lines : undefined,
+        days: parsed.days,
+        daily_rate: parsed.daily_rate,
+        note: parsed.note || '',
+      };
+    } catch {
+      // fall through to legacy parser
+    }
+  }
+  const sqft = Number(rec.completed_sqft || 0);
+  const rate = Number(rec.rate_per_sqft || 0);
+  const amt = Number(rec.amount || 0);
+  return {
+    entry_type: sqft > 0 ? 'SQFT' : 'LUMPSUM',
+    site_name: '',
+    lines:
+      sqft > 0
+        ? [{ product_name: rec.description || 'Window Work', sqft, rate, amount: amt }]
+        : undefined,
+    note: raw,
+  };
+}
+
+const payrollWorkerSchema = z.object({
+  name: z.string().trim().min(1, 'Worker or Team Head name is required'),
+  mobile: z.string().trim().optional().default(''),
+  work_type: z.string().trim().optional().default('Team Head'),
+  payment_type: z.enum(['Piecework', 'Daily Wages', 'Fixed Salary']).optional().default('Piecework'),
+  assigned_rate: z.coerce.number().min(0).optional().default(0),
+  opening_balance: z.coerce.number().min(0).optional().default(0),
+  notes: z.string().trim().optional().default(''),
+});
+
+const payrollWorkEntrySchema = z.object({
+  employee_id: z.string().trim().min(1, 'Select a worker or team head'),
+  project_id: z.string().trim().optional().default(''),
+  work_date: z.string().trim().optional(),
+  entry_type: z.enum(['SQFT', 'DAY', 'LUMPSUM', 'OPENING']),
+  site_name: z.string().trim().optional().default(''),
+  description: z.string().trim().optional().default(''),
+  lines: z
+    .array(
+      z.object({
+        product_name: z.string().trim().min(1, 'Product / window name is required'),
+        sqft: z.coerce.number().positive('Sq.Ft. must be greater than 0'),
+        rate: z.coerce.number().min(0, 'Rate must be 0 or more'),
+      })
+    )
+    .optional(),
+  days: z.coerce.number().positive().optional(),
+  daily_rate: z.coerce.number().min(0).optional(),
+  amount: z.coerce.number().min(0).optional(),
+  note: z.string().trim().optional().default(''),
+});
+
+const payrollPayoutSchema = z.object({
+  employee_id: z.string().trim().min(1, 'Select a worker or team head'),
+  payment_date: z.string().trim().optional(),
+  amount: z.coerce.number().positive('Payment amount must be greater than 0'),
+  payment_method: z.string().trim().min(1).default('Cash'),
+  notes: z.string().trim().optional().default(''),
+});
+
+function buildWorkRecordPayload(d: z.infer<typeof payrollWorkEntrySchema>) {
+  let totalSqft = 0;
+  let ratePerSqft = 0;
+  let amount = 0;
+  let description = d.description.trim();
+  const meta: PayrollWorkMeta = {
+    entry_type: d.entry_type,
+    site_name: d.site_name.trim(),
+    note: d.note.trim(),
+  };
+
+  if (d.entry_type === 'SQFT') {
+    const lines = (d.lines || []).map((ln) => {
+      const lineAmt = Number((ln.sqft * ln.rate).toFixed(2));
+      return {
+        product_name: ln.product_name.trim(),
+        sqft: Number(ln.sqft.toFixed(2)),
+        rate: Number(ln.rate.toFixed(2)),
+        amount: lineAmt,
+      };
+    });
+    if (lines.length === 0) throw new Error('Add at least one window/product row with Sq.Ft. and rate');
+    totalSqft = Number(lines.reduce((s, l) => s + l.sqft, 0).toFixed(2));
+    amount = Number(lines.reduce((s, l) => s + l.amount, 0).toFixed(2));
+    ratePerSqft = totalSqft > 0 ? Number((amount / totalSqft).toFixed(2)) : 0;
+    meta.lines = lines;
+    if (!description) {
+      const productSummary = lines.map((l) => `${l.product_name} (${l.sqft} sq.ft × ₹${l.rate})`).join(', ');
+      description = meta.site_name ? `${meta.site_name} — ${productSummary}` : productSummary;
+    }
+  } else if (d.entry_type === 'DAY') {
+    const days = Number(d.days || 0);
+    const dailyRate = Number(d.daily_rate || 0);
+    if (days <= 0) throw new Error('Days worked must be greater than 0');
+    if (dailyRate <= 0) throw new Error('Daily rate must be greater than 0');
+    amount = Number((days * dailyRate).toFixed(2));
+    meta.days = Number(days.toFixed(2));
+    meta.daily_rate = Number(dailyRate.toFixed(2));
+    if (!description) {
+      description = `${meta.site_name ? `${meta.site_name} — ` : ''}${meta.days} day${meta.days === 1 ? '' : 's'} × ₹${meta.daily_rate}/day`;
+    }
+  } else if (d.entry_type === 'LUMPSUM') {
+    amount = Number((d.amount || 0).toFixed(2));
+    if (amount <= 0) throw new Error('Lumpsum amount must be greater than 0');
+    if (!description) {
+      description = meta.site_name ? `${meta.site_name} — Lumpsum Contract` : 'Lumpsum Work';
+    }
+  } else {
+    amount = Number((d.amount || 0).toFixed(2));
+    if (amount <= 0) throw new Error('Opening balance must be greater than 0');
+    if (!description) description = 'Brought Forward Balance';
+  }
+
+  return {
+    totalSqft,
+    ratePerSqft,
+    amount,
+    description,
+    notes: `${WORK_META_PREFIX}${JSON.stringify(meta)}`,
+    meta,
+  };
+}
+
+hrFinanceRouter.get('/payroll-book', async (_req, res) => {
+  try {
+    const batch = await db.getMany(
+      ['Employees', 'Piecework_Records', 'Payroll', 'Projects', 'Customers'] as const
+    );
+
+    const activeEmployees = batch.Employees.filter((e) => e.active !== 'false');
+    const custMap = new Map(batch.Customers.map((c) => [c.id, c.name]));
+    const activeProjects = batch.Projects.filter((p) => p.status !== 'DELETED').map((p) => ({
+      id: p.id,
+      project_ref: p.project_ref,
+      title: p.title,
+      customer_name: custMap.get(p.customer_id) || '',
+      area: p.area || '',
+    }));
+
+    const workEntries = batch.Piecework_Records.map((rec) => {
+      const meta = parseWorkMeta(rec);
+      return {
+        ...rec,
+        id: rec.id || '',
+        employee_id: rec.employee_id || '',
+        project_id: rec.project_id || '',
+        work_date: rec.work_date || '',
+        description: rec.description || '',
+        created_at: rec.created_at || '',
+        amount_num: Number(rec.amount || 0),
+        sqft_num: Number(rec.completed_sqft || 0),
+        rate_num: Number(rec.rate_per_sqft || 0),
+        entry_type: meta.entry_type,
+        site_name: meta.site_name,
+        lines: meta.lines || [],
+        days: meta.days || 0,
+        daily_rate: meta.daily_rate || 0,
+        note: meta.note || '',
+      };
+    }).sort((a, b) => (b.work_date || '').localeCompare(a.work_date || '') || (b.created_at || '').localeCompare(a.created_at || ''));
+
+    const payouts = batch.Payroll.filter((p) => p.payment_status !== 'CANCELLED')
+      .map((p) => ({
+        ...p,
+        id: p.id || '',
+        employee_id: p.employee_id || '',
+        payment_date: p.payment_date || '',
+        payment_method: p.payment_method || '',
+        notes: p.notes || '',
+        created_at: p.created_at || '',
+        amount_num: Number(p.net_salary || p.gross_earnings || 0),
+      }))
+      .sort((a, b) => (b.payment_date || '').localeCompare(a.payment_date || '') || (b.created_at || '').localeCompare(a.created_at || ''));
+
+    const workers = activeEmployees
+      .map((emp) => {
+        const empWork = workEntries.filter((w) => w.employee_id === emp.id);
+        const empPays = payouts.filter((p) => p.employee_id === emp.id);
+        const totalEarned = Number(empWork.reduce((s, w) => s + w.amount_num, 0).toFixed(2));
+        const totalPaid = Number(empPays.reduce((s, p) => s + p.amount_num, 0).toFixed(2));
+        const balanceDue = Number((totalEarned - totalPaid).toFixed(2));
+        return {
+          ...emp,
+          id: emp.id || '',
+          name: emp.name || '',
+          phone: emp.phone || '',
+          role: emp.role || '',
+          salary_type: emp.salary_type || '',
+          base_salary: emp.base_salary || '',
+          total_earned: totalEarned,
+          total_paid: totalPaid,
+          balance_due: balanceDue,
+          work_count: empWork.length,
+          payout_count: empPays.length,
+        };
+      })
+      .sort((a, b) => b.balance_due - a.balance_due || a.name.localeCompare(b.name));
+
+    res.json({
+      workers,
+      workEntries,
+      payouts,
+      projects: activeProjects,
+    });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+hrFinanceRouter.get('/payroll-book/attendance-days', async (req, res) => {
+  try {
+    const employeeId = String(req.query.employee_id || '').trim();
+    const from = String(req.query.from || '').trim();
+    const to = String(req.query.to || '').trim();
+    if (!employeeId) {
+      res.status(400).json({ error: 'employee_id is required' });
+      return;
+    }
+    const rows = (await db.getAll('Attendance')).filter((r) => {
+      if (r.employee_id !== employeeId) return false;
+      if (from && (r.attendance_date || '') < from) return false;
+      if (to && (r.attendance_date || '') > to) return false;
+      return true;
+    });
+    let presentDays = 0;
+    let halfDays = 0;
+    let absentDays = 0;
+    for (const r of rows) {
+      if (r.status === 'Present') presentDays += 1;
+      else if (r.status === 'Half-day') halfDays += 1;
+      else if (r.status === 'Absent') absentDays += 1;
+    }
+    const payableDays = Number((presentDays + halfDays * 0.5).toFixed(2));
+    res.json({ presentDays, halfDays, absentDays, payableDays });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+hrFinanceRouter.post('/payroll-book/workers', async (req: AuthedRequest, res) => {
+  const parsed = payrollWorkerSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid worker details' });
+    return;
+  }
+  try {
+    const result = await db.withLock(async () => {
+      const d = parsed.data;
+      const now = new Date().toISOString();
+      const empCode = await db.nextSequence('EMP', 'EMP', 3);
+      const empId = crypto.randomUUID();
+      const employee = await db.insert('Employees', {
+        id: empId,
+        employee_code: empCode,
+        name: d.name,
+        mobile: d.mobile,
+        address: '',
+        joining_date: todayISO(),
+        work_type: d.work_type || 'Team Head',
+        payment_type: d.payment_type,
+        assigned_rate: String(d.assigned_rate || 0),
+        payroll_frequency: 'Custom',
+        advance_balance: '0.00',
+        rate_history_json: JSON.stringify([
+          { at: now, payment_type: d.payment_type, rate: d.assigned_rate || 0, by: req.user!.fullName },
+        ]),
+        active: 'true',
+        notes: d.notes,
+        created_at: now,
+        updated_at: now,
+      });
+
+      if (d.opening_balance > 0) {
+        const meta: PayrollWorkMeta = {
+          entry_type: 'OPENING',
+          site_name: '',
+          note: 'Carried forward from physical ledger book',
+        };
+        await db.insert('Piecework_Records', {
+          id: crypto.randomUUID(),
+          employee_id: empId,
+          project_id: '',
+          work_date: todayISO(),
+          description: 'Brought Forward Balance',
+          completed_sqft: '0',
+          rate_per_sqft: '0',
+          amount: d.opening_balance.toFixed(2),
+          payroll_id: '',
+          notes: `${WORK_META_PREFIX}${JSON.stringify(meta)}`,
+          created_by: req.user!.fullName,
+          created_at: now,
+        });
+      }
+
+      await db.writeAudit({
+        actorId: req.user!.id,
+        actorName: req.user!.fullName,
+        actorRole: req.user!.role,
+        action: 'ADD_PAYROLL_WORKER',
+        entityType: 'Employee',
+        entityId: empId,
+        summary: `Added payroll team head/worker ${d.name} (${d.work_type})`,
+      });
+      return employee;
+    });
+    res.status(201).json({ worker: result });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+hrFinanceRouter.post('/payroll-book/work', async (req: AuthedRequest, res) => {
+  const parsed = payrollWorkEntrySchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid work entry' });
+    return;
+  }
+  try {
+    const entry = await db.withLock(async () => {
+      const d = parsed.data;
+      const emp = await db.getById('Employees', d.employee_id);
+      if (!emp) throw new Error('Worker not found');
+      const calc = buildWorkRecordPayload(d);
+      const now = new Date().toISOString();
+      const row = await db.insert('Piecework_Records', {
+        id: crypto.randomUUID(),
+        employee_id: emp.id,
+        project_id: d.project_id || '',
+        work_date: d.work_date || todayISO(),
+        description: calc.description,
+        completed_sqft: calc.totalSqft.toFixed(2),
+        rate_per_sqft: calc.ratePerSqft.toFixed(2),
+        amount: calc.amount.toFixed(2),
+        payroll_id: '',
+        notes: calc.notes,
+        created_by: req.user!.fullName,
+        created_at: now,
+      });
+      await db.writeAudit({
+        actorId: req.user!.id,
+        actorName: req.user!.fullName,
+        actorRole: req.user!.role,
+        action: 'CREATE_PAYROLL_WORK',
+        entityType: 'Piecework_Record',
+        entityId: row.id,
+        summary: `Logged ${d.entry_type} work for ${emp.name}: ₹${calc.amount.toFixed(2)}`,
+      });
+      return row;
+    });
+    res.status(201).json({ entry });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+hrFinanceRouter.put('/payroll-book/work/:id', async (req: AuthedRequest, res) => {
+  const parsed = payrollWorkEntrySchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid work entry update' });
+    return;
+  }
+  try {
+    const entry = await db.withLock(async () => {
+      const cur = await db.getById('Piecework_Records', req.params.id);
+      if (!cur) throw new Error('Work entry not found');
+      const d = parsed.data;
+      const calc = buildWorkRecordPayload(d);
+      return db.updateById('Piecework_Records', cur.id, {
+        employee_id: d.employee_id || cur.employee_id,
+        project_id: d.project_id !== undefined ? d.project_id : cur.project_id,
+        work_date: d.work_date || cur.work_date,
+        description: calc.description,
+        completed_sqft: calc.totalSqft.toFixed(2),
+        rate_per_sqft: calc.ratePerSqft.toFixed(2),
+        amount: calc.amount.toFixed(2),
+        notes: calc.notes,
+      });
+    });
+    res.json({ entry });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+hrFinanceRouter.delete('/payroll-book/work/:id', async (req: AuthedRequest, res) => {
+  try {
+    await db.withLock(async () => {
+      const cur = await db.getById('Piecework_Records', req.params.id);
+      if (!cur) throw new Error('Work entry not found');
+      await db.deleteById('Piecework_Records', cur.id);
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+hrFinanceRouter.post('/payroll-book/payouts', async (req: AuthedRequest, res) => {
+  const parsed = payrollPayoutSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid payment details' });
+    return;
+  }
+  try {
+    const payout = await db.withLock(async () => {
+      const d = parsed.data;
+      const emp = await db.getById('Employees', d.employee_id);
+      if (!emp) throw new Error('Worker not found');
+      const now = new Date().toISOString();
+      const payDate = d.payment_date || todayISO();
+      const payrollNo = await db.nextSequence('PAY', 'PAY', 4);
+      const payrollId = crypto.randomUUID();
+
+      const row = await db.insert('Payroll', {
+        id: payrollId,
+        payroll_no: payrollNo,
+        employee_id: emp.id,
+        employee_name: emp.name,
+        payment_type: 'Payout',
+        period_start: payDate,
+        period_end: payDate,
+        frequency: 'Custom',
+        payable_days: '0',
+        overtime_hours: '0',
+        overtime_pay: '0.00',
+        piecework_sqft: '0',
+        rate_applied: '0',
+        gross_earnings: d.amount.toFixed(2),
+        advance_deduction: '0.00',
+        other_deductions: '0.00',
+        net_salary: d.amount.toFixed(2),
+        payment_date: payDate,
+        payment_method: d.payment_method,
+        payment_status: 'PAID',
+        notes: d.notes,
+        created_by: req.user!.fullName,
+        created_at: now,
+        updated_at: now,
+      });
+
+      // Automatically record linked Operating Expense (category: 'Employee wages' prevents double-counting in P&L)
+      await db.insert('Expense_Entries', {
+        id: crypto.randomUUID(),
+        entry_date: payDate,
+        entry_mode: 'SIMPLE',
+        category: 'Employee wages',
+        payee_name: emp.name,
+        description: `Payroll payment to ${emp.name}${d.notes ? ` — ${d.notes}` : ''}`,
+        payment_method: d.payment_method,
+        reference_no: payrollNo,
+        project_id: '',
+        amount: d.amount.toFixed(2),
+        notes: `${PAYROLL_EXP_TAG(payrollId)}${d.notes ? ` ${d.notes}` : ''}`,
+        is_inventory_purchase: 'false',
+        status: 'ACTIVE',
+        created_by: req.user!.fullName,
+        created_at: now,
+      });
+
+      await db.writeAudit({
+        actorId: req.user!.id,
+        actorName: req.user!.fullName,
+        actorRole: req.user!.role,
+        action: 'RECORD_PAYROLL_PAYOUT',
+        entityType: 'Payroll',
+        entityId: payrollId,
+        summary: `Paid ₹${d.amount.toFixed(2)} to ${emp.name} (${d.payment_method}) + logged in Operating Expenses`,
+      });
+      return row;
+    });
+    res.status(201).json({ payout });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+hrFinanceRouter.put('/payroll-book/payouts/:id', async (req: AuthedRequest, res) => {
+  const schema = z.object({
+    payment_date: z.string().trim().optional(),
+    amount: z.coerce.number().positive().optional(),
+    payment_method: z.string().trim().min(1).optional(),
+    notes: z.string().trim().optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid payout update' });
+    return;
+  }
+  try {
+    const payout = await db.withLock(async () => {
+      const cur = await db.getById('Payroll', req.params.id);
+      if (!cur) throw new Error('Payroll payment not found');
+      const d = parsed.data;
+      const nextDate = d.payment_date || cur.payment_date;
+      const nextAmt = d.amount !== undefined ? d.amount : Number(cur.net_salary || cur.gross_earnings || 0);
+      const nextMethod = d.payment_method || cur.payment_method;
+      const nextNotes = d.notes !== undefined ? d.notes : cur.notes;
+
+      const updated = await db.updateById('Payroll', cur.id, {
+        period_start: nextDate,
+        period_end: nextDate,
+        gross_earnings: nextAmt.toFixed(2),
+        net_salary: nextAmt.toFixed(2),
+        payment_date: nextDate,
+        payment_method: nextMethod,
+        notes: nextNotes,
+        updated_at: new Date().toISOString(),
+      });
+
+      // Keep linked Operating Expense in sync
+      const tag = PAYROLL_EXP_TAG(cur.id);
+      const allExp = await db.getAll('Expense_Entries');
+      const linked = allExp.find(
+        (e) => (e.notes || '').includes(tag) || (cur.payroll_no && e.reference_no === cur.payroll_no && e.category === 'Employee wages')
+      );
+      if (linked) {
+        await db.updateById('Expense_Entries', linked.id, {
+          entry_date: nextDate,
+          description: `Payroll payment to ${cur.employee_name}${nextNotes ? ` — ${nextNotes}` : ''}`,
+          payment_method: nextMethod,
+          amount: nextAmt.toFixed(2),
+          notes: `${tag}${nextNotes ? ` ${nextNotes}` : ''}`,
+        });
+      }
+      return updated;
+    });
+    res.json({ payout });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+hrFinanceRouter.delete('/payroll-book/payouts/:id', async (req: AuthedRequest, res) => {
+  try {
+    await db.withLock(async () => {
+      const cur = await db.getById('Payroll', req.params.id);
+      if (!cur) throw new Error('Payroll payment not found');
+      await db.deleteById('Payroll', cur.id);
+
+      // Remove linked Operating Expense entry so books stay perfectly balanced
+      const tag = PAYROLL_EXP_TAG(cur.id);
+      const allExp = await db.getAll('Expense_Entries');
+      const linked = allExp.find(
+        (e) => (e.notes || '').includes(tag) || (cur.payroll_no && e.reference_no === cur.payroll_no && e.category === 'Employee wages')
+      );
+      if (linked) {
+        await db.deleteById('Expense_Entries', linked.id);
+      }
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
 

@@ -1,6 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ColumnDef } from '../components/ui/Primitives';
-import { Plus, CreditCard, Trash2, Pencil } from 'lucide-react';
+import {
+  ArrowLeft,
+  BookOpen,
+  CreditCard,
+  History,
+  Pencil,
+  Plus,
+  Trash2,
+} from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { BusinessSettings, formatDateDDMMYYYY, formatINR, todayISO } from '../../shared/types';
 import {
@@ -15,6 +23,55 @@ import {
 } from '../components/ui/Primitives';
 import { MinimalLoader } from '../components/ui/MinimalLoader';
 
+interface SupplierRow {
+  id: string;
+  supplier_name: string;
+  contact_person: string;
+  mobile: string;
+  address: string;
+  gstin: string;
+  products_supplied: string;
+  notes: string;
+  total_purchases: number;
+  total_payments: number;
+  balance_due: number;
+}
+
+interface PurchaseLineDraft {
+  description: string;
+  amount: string;
+}
+
+interface LedgerRow {
+  id: string;
+  kind: 'bill' | 'payment';
+  date: string;
+  createdAt: string;
+  refNo: string;
+  description: string;
+  subDetail: string;
+  debit: number; // bill added (+)
+  credit: number; // payment deducted (-)
+  runningBalance: number;
+  raw: Record<string, string>;
+}
+
+function parsePurchaseLines(raw: Record<string, string>): Array<{ description: string; amount: number }> {
+  try {
+    const parsed = raw.items_json ? JSON.parse(raw.items_json) : [];
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed.map((it: Record<string, unknown>) => ({
+        description: String(it.description || it.item_name || 'Material purchase'),
+        amount: Number(it.line_total ?? it.amount ?? 0) || 0,
+      }));
+    }
+  } catch {
+    // ignore malformed json
+  }
+  const fallbackAmt = Number(raw.subtotal || raw.total_amount || 0);
+  return [{ description: raw.notes || 'Material purchase', amount: fallbackAmt }];
+}
+
 export function SuppliersPurchasesModule({
   settings,
   onNotify,
@@ -23,12 +80,13 @@ export function SuppliersPurchasesModule({
   onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }) {
   const [tab, setTab] = useState<'suppliers' | 'purchases' | 'payments'>('suppliers');
-  const [suppliers, setSuppliers] = useState<Array<Record<string, unknown>>>([]);
+  const [selectedSupplierId, setSelectedSupplierId] = useState<string>('');
+  const [suppliers, setSuppliers] = useState<SupplierRow[]>([]);
   const [purchases, setPurchases] = useState<Array<Record<string, string>>>([]);
   const [payments, setPayments] = useState<Array<Record<string, string>>>([]);
-  const [inventory, setInventory] = useState<Array<Record<string, string>>>([]);
   const [initialLoading, setInitialLoading] = useState(true);
 
+  // Add / Edit Supplier
   const [showSupModal, setShowSupModal] = useState(false);
   const [editingSupId, setEditingSupId] = useState('');
   const [supForm, setSupForm] = useState({
@@ -41,60 +99,59 @@ export function SuppliersPurchasesModule({
     notes: '',
   });
 
-  const [editingPurchase, setEditingPurchase] = useState<Record<string, string> | null>(null);
-  const [editPurForm, setEditPurForm] = useState({
-    invoice_no: '',
-    purchase_date: todayISO(),
-    gst_amount: '0',
-    total_amount: '',
-    paid_amount: '0',
-    notes: '',
-  });
-  const [pendingDelete, setPendingDelete] = useState<{
-    type: 'supplier' | 'purchase' | 'payment';
-    id: string;
-    label: string;
-  } | null>(null);
-
+  // Record / Edit Purchase Bill (Free-Text Description & Amount)
   const [showPurModal, setShowPurModal] = useState(false);
+  const [editingPurId, setEditingPurId] = useState('');
   const [purForm, setPurForm] = useState({
     supplier_id: '',
     invoice_no: '',
     purchase_date: todayISO(),
     gst_amount: '0',
     paid_amount: '0',
-    payment_method: 'Bank Transfer',
+    payment_method: 'Cash',
     notes: '',
   });
-  const [purItems, setPurItems] = useState<Array<{ inventory_id: string; qty: string; purchase_rate: string }>>([
-    { inventory_id: '', qty: '1', purchase_rate: '' },
-  ]);
+  const [purLines, setPurLines] = useState<PurchaseLineDraft[]>([{ description: '', amount: '' }]);
 
-  const [paySup, setPaySup] = useState<Record<string, unknown> | null>(null);
+  // Brought Forward Balance modal
+  const [showOpeningModal, setShowOpeningModal] = useState(false);
+  const [openingForm, setOpeningForm] = useState({
+    supplier_id: '',
+    date: todayISO(),
+    amount: '',
+    notes: 'Brought forward from physical collection book',
+  });
+
+  // Record / Edit Payment Deduction modal
+  const [showPayModal, setShowPayModal] = useState(false);
+  const [editingPayId, setEditingPayId] = useState('');
+  const [paySupplierId, setPaySupplierId] = useState('');
   const [payForm, setPayForm] = useState({
     payment_date: todayISO(),
     amount: '',
-    payment_method: 'Bank Transfer',
+    payment_method: 'Cash',
     reference_no: '',
     notes: '',
   });
+
+  const [pendingDelete, setPendingDelete] = useState<{
+    type: 'supplier' | 'purchase' | 'payment';
+    id: string;
+    label: string;
+  } | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
 
   const loadAll = async () => {
     try {
-      const [sRes, iRes] = await Promise.all([
-        apiRequest<{
-          suppliers: Array<Record<string, unknown>>;
-          purchases: Array<Record<string, string>>;
-          payments: Array<Record<string, string>>;
-        }>('/api/suppliers'),
-        apiRequest<{ items: Array<Record<string, string>> }>('/api/inventory'),
-      ]);
-      setSuppliers(sRes.suppliers);
-      setPurchases(sRes.purchases);
-      setPayments(sRes.payments);
-      setInventory(iRes.items);
+      const sRes = await apiRequest<{
+        suppliers: SupplierRow[];
+        purchases: Array<Record<string, string>>;
+        payments: Array<Record<string, string>>;
+      }>('/api/suppliers');
+      setSuppliers(sRes.suppliers || []);
+      setPurchases(sRes.purchases || []);
+      setPayments(sRes.payments || []);
     } catch (err) {
       onNotify((err as Error).message, 'error');
     } finally {
@@ -106,7 +163,139 @@ export function SuppliersPurchasesModule({
     loadAll();
   }, []);
 
-  const handleAddSupplier = async (e: React.FormEvent) => {
+  const selectedSupplier = useMemo(
+    () => suppliers.find((s) => s.id === selectedSupplierId) || null,
+    [suppliers, selectedSupplierId]
+  );
+
+  const activePaySupplier = useMemo(
+    () => suppliers.find((s) => s.id === paySupplierId) || null,
+    [suppliers, paySupplierId]
+  );
+
+  // Build chronological running-balance book for the selected supplier
+  const supplierLedger = useMemo<LedgerRow[]>(() => {
+    if (!selectedSupplierId) return [];
+    const sBills = purchases
+      .filter((p) => p.supplier_id === selectedSupplierId && p.status !== 'CANCELLED')
+      .map((p) => {
+        const lines = parsePurchaseLines(p);
+        const lineDesc = lines.map((l) => l.description).filter(Boolean).join(', ');
+        const isOpening =
+          (p.invoice_no || '').toLowerCase() === 'brought forward' ||
+          lineDesc.toLowerCase().includes('brought forward');
+        const gst = Number(p.gst_amount || 0);
+        return {
+          id: p.id,
+          kind: 'bill' as const,
+          date: p.purchase_date || (p.created_at || '').slice(0, 10),
+          createdAt: p.created_at || '',
+          refNo: isOpening ? 'Brought Forward' : p.invoice_no || p.purchase_no || 'Bill',
+          description: lineDesc || p.notes || 'Material bill',
+          subDetail: gst > 0 ? `Includes GST ${formatINR(gst)}` : p.notes && p.notes !== lineDesc ? p.notes : '',
+          debit: Number(p.total_amount || 0),
+          credit: 0,
+          runningBalance: 0,
+          raw: p,
+        };
+      });
+
+    const sPays = payments
+      .filter((p) => p.supplier_id === selectedSupplierId && p.status !== 'REVERSED')
+      .map((p) => ({
+        id: p.id,
+        kind: 'payment' as const,
+        date: p.payment_date || (p.created_at || '').slice(0, 10),
+        createdAt: p.created_at || '',
+        refNo: p.reference_no || p.payment_no || 'Payment',
+        description: `Paid via ${p.payment_method || 'Cash'}`,
+        subDetail: p.notes || '',
+        debit: 0,
+        credit: Number(p.amount || 0),
+        runningBalance: 0,
+        raw: p,
+      }));
+
+    // Sort oldest to newest (Bills before Payments on the same date so balance deducts cleanly)
+    const combined = [...sBills, ...sPays].sort((a, b) => {
+      const dateCmp = (a.date || '').localeCompare(b.date || '');
+      if (dateCmp !== 0) return dateCmp;
+      if (a.kind !== b.kind) return a.kind === 'bill' ? -1 : 1;
+      return (a.createdAt || '').localeCompare(b.createdAt || '');
+    });
+
+    let running = 0;
+    return combined.map((row) => {
+      running = Number((running + row.debit - row.credit).toFixed(2));
+      return { ...row, runningBalance: running };
+    });
+  }, [selectedSupplierId, purchases, payments]);
+
+  const purSubtotal = purLines.reduce((s, ln) => s + (Number(ln.amount) || 0), 0);
+  const purTotal = purSubtotal + (Number(purForm.gst_amount) || 0);
+
+  const openNewBillModal = (defaultSupplierId = '') => {
+    setEditingPurId('');
+    setPurForm({
+      supplier_id: defaultSupplierId || selectedSupplierId || suppliers[0]?.id || '',
+      invoice_no: '',
+      purchase_date: todayISO(),
+      gst_amount: '0',
+      paid_amount: '0',
+      payment_method: settings.paymentMethods[0] || 'Cash',
+      notes: '',
+    });
+    setPurLines([{ description: '', amount: '' }]);
+    setShowPurModal(true);
+  };
+
+  const openEditBillModal = (bill: Record<string, string>) => {
+    const lines = parsePurchaseLines(bill);
+    setEditingPurId(bill.id);
+    setPurForm({
+      supplier_id: bill.supplier_id || '',
+      invoice_no: bill.invoice_no || '',
+      purchase_date: bill.purchase_date || todayISO(),
+      gst_amount: bill.gst_amount || '0',
+      paid_amount: bill.paid_amount || '0',
+      payment_method: bill.payment_method || 'Cash',
+      notes: bill.notes || '',
+    });
+    setPurLines(
+      lines.length > 0
+        ? lines.map((l) => ({ description: l.description, amount: String(l.amount || '') }))
+        : [{ description: bill.notes || '', amount: bill.subtotal || bill.total_amount || '' }]
+    );
+    setShowPurModal(true);
+  };
+
+  const openNewPaymentModal = (supId: string) => {
+    setEditingPayId('');
+    setPaySupplierId(supId);
+    setPayForm({
+      payment_date: todayISO(),
+      amount: '',
+      payment_method: settings.paymentMethods[0] || 'Cash',
+      reference_no: '',
+      notes: '',
+    });
+    setShowPayModal(true);
+  };
+
+  const openEditPaymentModal = (pay: Record<string, string>) => {
+    setEditingPayId(pay.id);
+    setPaySupplierId(pay.supplier_id || '');
+    setPayForm({
+      payment_date: pay.payment_date || todayISO(),
+      amount: pay.amount || '',
+      payment_method: pay.payment_method || 'Cash',
+      reference_no: pay.reference_no || '',
+      notes: pay.notes || '',
+    });
+    setShowPayModal(true);
+  };
+
+  const handleSaveSupplier = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
     try {
@@ -119,7 +308,15 @@ export function SuppliersPurchasesModule({
       }
       setShowSupModal(false);
       setEditingSupId('');
-      setSupForm({ supplier_name: '', contact_person: '', mobile: '', address: '', gstin: '', products_supplied: '', notes: '' });
+      setSupForm({
+        supplier_name: '',
+        contact_person: '',
+        mobile: '',
+        address: '',
+        gstin: '',
+        products_supplied: '',
+        notes: '',
+      });
       await loadAll();
     } catch (err) {
       onNotify((err as Error).message, 'error');
@@ -128,24 +325,134 @@ export function SuppliersPurchasesModule({
     }
   };
 
-  const handleUpdatePurchase = async (e: React.FormEvent) => {
+  const handleSavePurchase = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingPurchase) return;
+    const validLines = purLines
+      .map((ln) => ({
+        description: ln.description.trim(),
+        amount: Number(ln.amount) || 0,
+      }))
+      .filter((ln) => ln.description && ln.amount > 0);
+
+    if (!purForm.supplier_id) {
+      onNotify('Please select a supplier.', 'error');
+      return;
+    }
+    if (validLines.length === 0) {
+      onNotify('Enter at least one item description and amount.', 'error');
+      return;
+    }
+
     setSubmitting(true);
     try {
-      await apiRequest(`/api/purchases/${editingPurchase.id}`, {
-        method: 'PUT',
+      if (editingPurId) {
+        await apiRequest(`/api/purchases/${editingPurId}`, {
+          method: 'PUT',
+          body: {
+            invoice_no: purForm.invoice_no,
+            purchase_date: purForm.purchase_date,
+            gst_amount: Number(purForm.gst_amount) || 0,
+            notes: purForm.notes,
+            items: validLines,
+          },
+        });
+        onNotify('Supplier bill updated.');
+      } else {
+        await apiRequest('/api/purchases', {
+          method: 'POST',
+          body: {
+            supplier_id: purForm.supplier_id,
+            invoice_no: purForm.invoice_no,
+            purchase_date: purForm.purchase_date,
+            gst_amount: Number(purForm.gst_amount) || 0,
+            paid_amount: Number(purForm.paid_amount) || 0,
+            payment_method: purForm.payment_method,
+            notes: purForm.notes,
+            items: validLines,
+          },
+        });
+        onNotify('Supplier bill saved to ledger.');
+      }
+      setShowPurModal(false);
+      setEditingPurId('');
+      await loadAll();
+    } catch (err) {
+      onNotify((err as Error).message, 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSaveOpeningBalance = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const amt = Number(openingForm.amount) || 0;
+    if (!openingForm.supplier_id || amt <= 0) {
+      onNotify('Enter a valid brought-forward amount.', 'error');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await apiRequest('/api/purchases', {
+        method: 'POST',
         body: {
-          invoice_no: editPurForm.invoice_no,
-          purchase_date: editPurForm.purchase_date,
-          gst_amount: Number(editPurForm.gst_amount) || 0,
-          total_amount: Number(editPurForm.total_amount) || 0,
-          paid_amount: Number(editPurForm.paid_amount) || 0,
-          notes: editPurForm.notes,
+          supplier_id: openingForm.supplier_id,
+          invoice_no: 'Brought Forward',
+          purchase_date: openingForm.date,
+          gst_amount: 0,
+          paid_amount: 0,
+          payment_method: 'Cash',
+          notes: openingForm.notes,
+          is_opening_balance: true,
+          items: [{ description: 'Brought Forward Balance', amount: amt }],
         },
       });
-      setEditingPurchase(null);
-      onNotify(`Updated purchase ${editingPurchase.purchase_no}.`);
+      setShowOpeningModal(false);
+      onNotify('Brought forward balance added.');
+      await loadAll();
+    } catch (err) {
+      onNotify((err as Error).message, 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSavePayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const amt = Number(payForm.amount) || 0;
+    if (!paySupplierId || amt <= 0) {
+      onNotify('Enter a valid payment amount.', 'error');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      if (editingPayId) {
+        await apiRequest(`/api/supplier-payments/${editingPayId}`, {
+          method: 'PUT',
+          body: {
+            payment_date: payForm.payment_date,
+            amount: amt,
+            payment_method: payForm.payment_method,
+            reference_no: payForm.reference_no,
+            notes: payForm.notes,
+          },
+        });
+        onNotify('Payment entry updated.');
+      } else {
+        await apiRequest('/api/supplier-payments', {
+          method: 'POST',
+          body: {
+            supplier_id: paySupplierId,
+            payment_date: payForm.payment_date,
+            amount: amt,
+            payment_method: payForm.payment_method,
+            reference_no: payForm.reference_no,
+            notes: payForm.notes,
+          },
+        });
+        onNotify('Payment deducted from supplier balance.');
+      }
+      setShowPayModal(false);
+      setEditingPayId('');
       await loadAll();
     } catch (err) {
       onNotify((err as Error).message, 'error');
@@ -160,13 +467,14 @@ export function SuppliersPurchasesModule({
     try {
       if (pendingDelete.type === 'supplier') {
         await apiRequest(`/api/suppliers/${pendingDelete.id}`, { method: 'DELETE' });
+        if (selectedSupplierId === pendingDelete.id) setSelectedSupplierId('');
         onNotify(`Removed supplier ${pendingDelete.label}.`);
       } else if (pendingDelete.type === 'purchase') {
         await apiRequest(`/api/purchases/${pendingDelete.id}`, { method: 'DELETE' });
-        onNotify(`Removed purchase ${pendingDelete.label}.`);
+        onNotify(`Removed bill ${pendingDelete.label}.`);
       } else {
         await apiRequest(`/api/supplier-payments/${pendingDelete.id}`, { method: 'DELETE' });
-        onNotify(`Removed supplier payment ${pendingDelete.label}.`);
+        onNotify(`Removed payment ${pendingDelete.label}.`);
       }
       setPendingDelete(null);
       await loadAll();
@@ -177,129 +485,77 @@ export function SuppliersPurchasesModule({
     }
   };
 
-  const handleAddPurchase = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const validLines = purItems
-      .filter((l) => l.inventory_id && Number(l.qty) > 0)
-      .map((l) => ({
-        inventory_id: l.inventory_id,
-        qty: Number(l.qty),
-        purchase_rate: Number(l.purchase_rate) || 0,
-      }));
-    if (validLines.length === 0) {
-      onNotify('Add at least one valid inventory item.', 'error');
-      return;
-    }
-    setSubmitting(true);
-    try {
-      await apiRequest('/api/purchases', {
-        method: 'POST',
-        body: {
-          ...purForm,
-          gst_amount: Number(purForm.gst_amount) || 0,
-          paid_amount: Number(purForm.paid_amount) || 0,
-          items: validLines,
-        },
-      });
-      setShowPurModal(false);
-      setPurForm({ supplier_id: '', invoice_no: '', purchase_date: todayISO(), gst_amount: '0', paid_amount: '0', payment_method: 'Bank Transfer', notes: '' });
-      setPurItems([{ inventory_id: '', qty: '1', purchase_rate: '' }]);
-      onNotify('Purchase recorded and inventory stock increased automatically.');
-      await loadAll();
-    } catch (err) {
-      onNotify((err as Error).message, 'error');
-    } finally {
-      setSubmitting(false);
-    }
-  };
+  const totalAllBilled = suppliers.reduce((s, r) => s + Number(r.total_purchases || 0), 0);
+  const totalAllPaid = suppliers.reduce((s, r) => s + Number(r.total_payments || 0), 0);
+  const totalAllDue = suppliers.reduce((s, r) => s + Number(r.balance_due || 0), 0);
 
-  const handleRecordSupPayment = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!paySup) return;
-    setSubmitting(true);
-    try {
-      await apiRequest('/api/supplier-payments', {
-        method: 'POST',
-        body: {
-          supplier_id: String(paySup.id),
-          ...payForm,
-          amount: Number(payForm.amount),
-        },
-      });
-      setPaySup(null);
-      setPayForm({ payment_date: todayISO(), amount: '', payment_method: 'Bank Transfer', reference_no: '', notes: '' });
-      onNotify('Supplier payment recorded and balance updated.');
-      await loadAll();
-    } catch (err) {
-      onNotify((err as Error).message, 'error');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const purSubtotal = purItems.reduce((s, l) => s + (Number(l.qty) || 0) * (Number(l.purchase_rate) || 0), 0);
-  const purTotal = purSubtotal + (Number(purForm.gst_amount) || 0);
-
-  const supCols: ColumnDef<Record<string, unknown>>[] = [
+  const supCols: ColumnDef<SupplierRow>[] = [
     {
-      accessorKey: 'supplier_name',
       header: 'Supplier',
+      accessorKey: 'supplier_name',
       cell: ({ row }) => (
-        <div>
-          <p className="font-medium text-slate-900">{String(row.original.supplier_name)}</p>
-          <p className="text-xs text-slate-500">
-            {String(row.original.contact_person || '')} {row.original.mobile ? `· ${String(row.original.mobile)}` : ''}
+        <button
+          type="button"
+          onClick={() => setSelectedSupplierId(row.original.id)}
+          className="text-left group cursor-pointer"
+        >
+          <p className="font-semibold text-slate-900 group-hover:text-blue-700 group-hover:underline">
+            {row.original.supplier_name}
           </p>
-        </div>
+          <p className="text-xs text-slate-500">
+            {row.original.contact_person ? `${row.original.contact_person} · ` : ''}
+            <span className="font-num">{row.original.mobile}</span>
+          </p>
+        </button>
       ),
     },
-    { accessorKey: 'gstin', header: 'GSTIN', cell: ({ row }) => <span className="font-num text-xs">{String(row.original.gstin || '—')}</span> },
-    { accessorKey: 'products_supplied', header: 'Products Supplied', cell: ({ row }) => <span className="text-xs text-slate-600">{String(row.original.products_supplied || '—')}</span> },
-    { accessorKey: 'total_purchases', header: 'Total Purchases', cell: ({ row }) => <span className="font-num text-xs font-semibold">{formatINR(Number(row.original.total_purchases || 0))}</span> },
-    { accessorKey: 'total_payments', header: 'Paid', cell: ({ row }) => <span className="font-num text-xs text-emerald-700">{formatINR(Number(row.original.total_payments || 0))}</span> },
     {
-      accessorKey: 'balance_due',
+      header: 'Total Billed',
+      accessorKey: 'total_purchases',
+      cell: ({ getValue }) => <span className="font-num">{formatINR(Number(getValue() || 0))}</span>,
+    },
+    {
+      header: 'Total Paid',
+      accessorKey: 'total_payments',
+      cell: ({ getValue }) => <span className="font-num text-emerald-700">{formatINR(Number(getValue() || 0))}</span>,
+    },
+    {
       header: 'Balance Due',
-      cell: ({ row }) => {
-        const bal = Number(row.original.balance_due || 0);
-        return <span className={`font-num text-xs font-bold ${bal > 0 ? 'text-amber-700' : 'text-slate-400'}`}>{formatINR(bal)}</span>;
+      accessorKey: 'balance_due',
+      cell: ({ getValue }) => {
+        const due = Number(getValue() || 0);
+        return (
+          <span className={`font-num font-semibold ${due > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
+            {formatINR(due)}
+          </span>
+        );
       },
     },
     {
-      id: 'actions',
       header: 'Actions',
+      id: 'actions',
       cell: ({ row }) => (
         <div className="flex items-center gap-1.5">
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => {
-              setPaySup(row.original);
-              setPayForm({
-                payment_date: todayISO(),
-                amount: String(row.original.balance_due || ''),
-                payment_method: 'Bank Transfer',
-                reference_no: '',
-                notes: '',
-              });
-            }}
-          >
+          <Button size="sm" variant="secondary" onClick={() => setSelectedSupplierId(row.original.id)}>
+            <BookOpen className="w-3.5 h-3.5" />
+            Book
+          </Button>
+          <Button size="sm" onClick={() => openNewPaymentModal(row.original.id)}>
             <CreditCard className="w-3.5 h-3.5" />
             Pay
           </Button>
           <button
             type="button"
             onClick={() => {
-              const r = row.original;
-              setEditingSupId(String(r.id));
+              setEditingSupId(row.original.id);
               setSupForm({
-                supplier_name: String(r.supplier_name || ''),
-                contact_person: String(r.contact_person || ''),
-                mobile: String(r.mobile || ''),
-                address: String(r.address || ''),
-                gstin: String(r.gstin || ''),
-                products_supplied: String(r.products_supplied || ''),
-                notes: String(r.notes || ''),
+                supplier_name: row.original.supplier_name || '',
+                contact_person: row.original.contact_person || '',
+                mobile: row.original.mobile || '',
+                address: row.original.address || '',
+                gstin: row.original.gstin || '',
+                products_supplied: row.original.products_supplied || '',
+                notes: row.original.notes || '',
               });
               setShowSupModal(true);
             }}
@@ -313,8 +569,8 @@ export function SuppliersPurchasesModule({
             onClick={() =>
               setPendingDelete({
                 type: 'supplier',
-                id: String(row.original.id),
-                label: String(row.original.supplier_name || ''),
+                id: row.original.id,
+                label: row.original.supplier_name,
               })
             }
             className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
@@ -328,33 +584,53 @@ export function SuppliersPurchasesModule({
   ];
 
   const purCols: ColumnDef<Record<string, string>>[] = [
-    { accessorKey: 'purchase_no', header: 'Purchase No.', cell: ({ row }) => <span className="font-num font-semibold text-xs">{row.original.purchase_no}</span> },
-    { accessorKey: 'purchase_date', header: 'Date', cell: ({ row }) => <span className="font-num text-xs">{formatDateDDMMYYYY(row.original.purchase_date)}</span> },
-    { accessorKey: 'supplier_name', header: 'Supplier', cell: ({ row }) => <span className="font-medium text-slate-900">{row.original.supplier_name}</span> },
-    { accessorKey: 'invoice_no', header: 'Supplier Inv #', cell: ({ row }) => <span className="font-num text-xs">{row.original.invoice_no}</span> },
-    { accessorKey: 'total_amount', header: 'Total / Paid', cell: ({ row }) => <div className="font-num text-xs"><p className="font-semibold">{formatINR(row.original.total_amount)}</p><p className="text-emerald-700">Paid: {formatINR(row.original.paid_amount)}</p></div> },
-    { accessorKey: 'outstanding_amount', header: 'Outstanding', cell: ({ row }) => <span className="font-num text-xs font-semibold text-amber-700">{formatINR(row.original.outstanding_amount)}</span> },
     {
-      id: 'actions',
+      header: 'Date',
+      accessorKey: 'purchase_date',
+      cell: ({ getValue }) => <span className="font-num">{formatDateDDMMYYYY(String(getValue() || ''))}</span>,
+    },
+    {
+      header: 'Supplier',
+      accessorKey: 'supplier_name',
+      cell: ({ row }) => (
+        <button
+          type="button"
+          onClick={() => setSelectedSupplierId(row.original.supplier_id)}
+          className="font-semibold text-slate-900 hover:text-blue-700 hover:underline cursor-pointer text-left"
+        >
+          {row.original.supplier_name}
+        </button>
+      ),
+    },
+    {
+      header: 'Bill No. & Description',
+      accessorKey: 'invoice_no',
+      cell: ({ row }) => {
+        const lines = parsePurchaseLines(row.original);
+        const desc = lines.map((l) => l.description).filter(Boolean).join(', ');
+        return (
+          <div>
+            <p className="font-medium text-slate-900">{desc || row.original.notes || 'Material bill'}</p>
+            <p className="text-xs text-slate-500 font-num">{row.original.invoice_no || row.original.purchase_no}</p>
+          </div>
+        );
+      },
+    },
+    {
+      header: 'Bill Amount',
+      accessorKey: 'total_amount',
+      cell: ({ getValue }) => <span className="font-num font-semibold">{formatINR(String(getValue() || '0'))}</span>,
+    },
+    {
       header: 'Actions',
+      id: 'pur_actions',
       cell: ({ row }) => (
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={() => {
-              const r = row.original;
-              setEditingPurchase(r);
-              setEditPurForm({
-                invoice_no: r.invoice_no || '',
-                purchase_date: r.purchase_date || todayISO(),
-                gst_amount: r.gst_amount || '0',
-                total_amount: r.total_amount || '0',
-                paid_amount: r.paid_amount || '0',
-                notes: r.notes || '',
-              });
-            }}
+            onClick={() => openEditBillModal(row.original)}
             className="p-1.5 text-slate-600 hover:bg-slate-100 rounded cursor-pointer"
-            title="Edit purchase"
+            title="Edit bill"
           >
             <Pencil className="w-3.5 h-3.5" />
           </button>
@@ -364,11 +640,11 @@ export function SuppliersPurchasesModule({
               setPendingDelete({
                 type: 'purchase',
                 id: row.original.id,
-                label: `${row.original.purchase_no} (${row.original.supplier_name})`,
+                label: row.original.invoice_no || row.original.purchase_no,
               })
             }
             className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
-            title="Remove purchase"
+            title="Remove bill"
           >
             <Trash2 className="w-3.5 h-3.5" />
           </button>
@@ -378,127 +654,404 @@ export function SuppliersPurchasesModule({
   ];
 
   const payCols: ColumnDef<Record<string, string>>[] = [
-    { accessorKey: 'payment_no', header: 'Payment #', cell: ({ row }) => <span className="font-num text-xs font-semibold">{row.original.payment_no}</span> },
-    { accessorKey: 'payment_date', header: 'Date', cell: ({ row }) => <span className="font-num text-xs">{formatDateDDMMYYYY(row.original.payment_date)}</span> },
-    { accessorKey: 'payment_method', header: 'Method' },
-    { accessorKey: 'reference_no', header: 'Reference', cell: ({ row }) => <span className="font-num text-xs">{row.original.reference_no || '—'}</span> },
-    { accessorKey: 'amount', header: 'Amount', cell: ({ row }) => <span className="font-num text-xs font-bold text-slate-900">{formatINR(row.original.amount)}</span> },
     {
-      id: 'actions',
-      header: 'Actions',
+      header: 'Date',
+      accessorKey: 'payment_date',
+      cell: ({ getValue }) => <span className="font-num">{formatDateDDMMYYYY(String(getValue() || ''))}</span>,
+    },
+    {
+      header: 'Supplier',
+      id: 'sup_name',
+      cell: ({ row }) => {
+        const sup = suppliers.find((s) => s.id === row.original.supplier_id);
+        return (
+          <button
+            type="button"
+            onClick={() => setSelectedSupplierId(row.original.supplier_id)}
+            className="font-medium text-slate-900 hover:text-blue-700 hover:underline cursor-pointer text-left"
+          >
+            {sup?.supplier_name || 'Supplier'}
+          </button>
+        );
+      },
+    },
+    { header: 'Mode', accessorKey: 'payment_method' },
+    {
+      header: 'Notes / Ref',
+      accessorKey: 'notes',
       cell: ({ row }) => (
-        <button
-          type="button"
-          onClick={() =>
-            setPendingDelete({
-              type: 'payment',
-              id: row.original.id,
-              label: `${row.original.payment_no} (${formatINR(row.original.amount)})`,
-            })
-          }
-          className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
-          title="Remove payment"
-        >
-          <Trash2 className="w-3.5 h-3.5" />
-        </button>
+        <span className="text-xs text-slate-600">
+          {[row.original.reference_no, row.original.notes].filter(Boolean).join(' · ') || '—'}
+        </span>
+      ),
+    },
+    {
+      header: 'Amount Paid',
+      accessorKey: 'amount',
+      cell: ({ getValue }) => (
+        <span className="font-num font-semibold text-emerald-700">− {formatINR(String(getValue() || '0'))}</span>
+      ),
+    },
+    {
+      header: 'Actions',
+      id: 'pay_actions',
+      cell: ({ row }) => (
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => openEditPaymentModal(row.original)}
+            className="p-1.5 text-slate-600 hover:bg-slate-100 rounded cursor-pointer"
+            title="Edit payment"
+          >
+            <Pencil className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              setPendingDelete({
+                type: 'payment',
+                id: row.original.id,
+                label: row.original.payment_no,
+              })
+            }
+            className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+            title="Remove payment"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
       ),
     },
   ];
 
   if (initialLoading) {
-    return <MinimalLoader label="Loading suppliers & purchases..." />;
+    return <MinimalLoader label="Loading supplier ledger..." />;
   }
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex p-1 bg-slate-200/70 rounded-lg">
-          <button
-            type="button"
-            onClick={() => setTab('suppliers')}
-            className={`px-3.5 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-              tab === 'suppliers' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-            }`}
+      {selectedSupplier ? (
+        /* ---------- SUPPLIER RUNNING LEDGER BOOK VIEW ---------- */
+        <div key={selectedSupplier.id} className="space-y-4 sm:space-y-5 animate-tab-enter">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white border border-slate-200 rounded-xl p-4 sm:px-5">
+            <div className="flex items-start sm:items-center gap-3 min-w-0">
+              <Button variant="secondary" size="sm" onClick={() => setSelectedSupplierId('')}>
+                <ArrowLeft className="w-4 h-4" />
+                Back
+              </Button>
+              <div className="min-w-0">
+                <h2 className="text-base font-bold text-slate-900 truncate">{selectedSupplier.supplier_name}</h2>
+                <p className="text-xs text-slate-500 truncate">
+                  {[
+                    selectedSupplier.contact_person,
+                    selectedSupplier.mobile,
+                    selectedSupplier.gstin ? `GSTIN: ${selectedSupplier.gstin}` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setOpeningForm({
+                    supplier_id: selectedSupplier.id,
+                    date: todayISO(),
+                    amount: '',
+                    notes: 'Brought forward from physical collection book',
+                  });
+                  setShowOpeningModal(true);
+                }}
+              >
+                <History className="w-3.5 h-3.5" />
+                Brought Forward
+              </Button>
+              <Button variant="secondary" size="sm" onClick={() => openNewBillModal(selectedSupplier.id)}>
+                <Plus className="w-3.5 h-3.5" />
+                Add Bill
+              </Button>
+              <Button size="sm" onClick={() => openNewPaymentModal(selectedSupplier.id)}>
+                <CreditCard className="w-3.5 h-3.5" />
+                Record Payment
+              </Button>
+            </div>
+          </div>
+
+          {/* 3-Card Balance Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <p className="text-xs text-slate-500">Total Billed</p>
+              <p className="text-lg font-bold font-num text-slate-900 mt-1">
+                {formatINR(selectedSupplier.total_purchases)}
+              </p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <p className="text-xs text-slate-500">Total Paid</p>
+              <p className="text-lg font-bold font-num text-emerald-700 mt-1">
+                {formatINR(selectedSupplier.total_payments)}
+              </p>
+            </div>
+            <div className="bg-white border border-slate-900/20 rounded-xl p-4">
+              <p className="text-xs text-slate-600 font-medium">Balance Due</p>
+              <p
+                className={`text-lg font-bold font-num mt-1 ${
+                  selectedSupplier.balance_due > 0 ? 'text-amber-700' : 'text-emerald-700'
+                }`}
+              >
+                {formatINR(selectedSupplier.balance_due)}
+              </p>
+            </div>
+          </div>
+
+          {/* Running Collection Book Table */}
+          <Panel
+            title="Running Ledger Book"
+            subtitle="Every bill adds to the balance and every cash or bank payment deducts line by line."
           >
-            Suppliers ({suppliers.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('purchases')}
-            className={`px-3.5 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-              tab === 'purchases' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Inventory Purchases ({purchases.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('payments')}
-            className={`px-3.5 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-              tab === 'payments' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Supplier Payments ({payments.length})
-          </button>
+            {supplierLedger.length === 0 ? (
+              <div className="border border-dashed border-slate-300 rounded-lg py-10 px-4 text-center space-y-2 bg-slate-50/50">
+                <p className="text-sm font-semibold text-slate-800">No entries in this supplier book yet</p>
+                <p className="text-xs text-slate-500 max-w-md mx-auto">
+                  Start by adding a Brought Forward balance from your paper book or recording your first supplier bill.
+                </p>
+                <div className="flex flex-wrap justify-center gap-2 pt-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setOpeningForm({
+                        supplier_id: selectedSupplier.id,
+                        date: todayISO(),
+                        amount: '',
+                        notes: 'Brought forward from physical collection book',
+                      });
+                      setShowOpeningModal(true);
+                    }}
+                  >
+                    Add Brought Forward
+                  </Button>
+                  <Button size="sm" onClick={() => openNewBillModal(selectedSupplier.id)}>
+                    Add First Bill
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                <table className="w-full text-left text-xs sm:text-sm border-collapse">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                    <tr>
+                      <th className="px-3.5 py-2.5 font-semibold whitespace-nowrap">Date</th>
+                      <th className="px-3.5 py-2.5 font-semibold">Bill / Description</th>
+                      <th className="px-3.5 py-2.5 font-semibold text-right whitespace-nowrap">Bill Added (+)</th>
+                      <th className="px-3.5 py-2.5 font-semibold text-right whitespace-nowrap">Paid (−)</th>
+                      <th className="px-3.5 py-2.5 font-semibold text-right whitespace-nowrap">Balance</th>
+                      <th className="px-3.5 py-2.5 font-semibold text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 bg-white">
+                    {supplierLedger.map((row) => (
+                      <tr key={`${row.kind}_${row.id}`} className="hover:bg-slate-50/80">
+                        <td className="px-3.5 py-3 font-num text-xs text-slate-600 whitespace-nowrap align-top">
+                          {formatDateDDMMYYYY(row.date)}
+                        </td>
+                        <td className="px-3.5 py-3 align-top">
+                          <p className="font-medium text-slate-900">{row.description}</p>
+                          <p className="text-xs text-slate-500 mt-0.5">
+                            {[row.refNo, row.subDetail].filter(Boolean).join(' · ')}
+                          </p>
+                        </td>
+                        <td className="px-3.5 py-3 text-right font-num whitespace-nowrap align-top">
+                          {row.debit > 0 ? (
+                            <span className="font-semibold text-slate-900">+ {formatINR(row.debit)}</span>
+                          ) : (
+                            <span className="text-slate-300">—</span>
+                          )}
+                        </td>
+                        <td className="px-3.5 py-3 text-right font-num whitespace-nowrap align-top">
+                          {row.credit > 0 ? (
+                            <span className="font-semibold text-emerald-700">− {formatINR(row.credit)}</span>
+                          ) : (
+                            <span className="text-slate-300">—</span>
+                          )}
+                        </td>
+                        <td className="px-3.5 py-3 text-right font-num font-bold whitespace-nowrap align-top">
+                          <span className={row.runningBalance > 0 ? 'text-amber-700' : 'text-emerald-700'}>
+                            {formatINR(row.runningBalance)}
+                          </span>
+                        </td>
+                        <td className="px-3.5 py-3 text-right whitespace-nowrap align-top">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                row.kind === 'bill'
+                                  ? openEditBillModal(row.raw)
+                                  : openEditPaymentModal(row.raw)
+                              }
+                              className="p-1.5 text-slate-600 hover:bg-slate-100 rounded cursor-pointer"
+                              title="Edit entry"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPendingDelete({
+                                  type: row.kind === 'bill' ? 'purchase' : 'payment',
+                                  id: row.id,
+                                  label: row.refNo,
+                                })
+                              }
+                              className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                              title="Delete entry"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Panel>
         </div>
+      ) : (
+        /* ---------- SUPPLIERS OVERVIEW ---------- */
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <p className="text-xs text-slate-500">Total Supplier Bills</p>
+              <p className="text-lg font-bold font-num text-slate-900 mt-1">{formatINR(totalAllBilled)}</p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <p className="text-xs text-slate-500">Total Paid to Suppliers</p>
+              <p className="text-lg font-bold font-num text-emerald-700 mt-1">{formatINR(totalAllPaid)}</p>
+            </div>
+            <div className="bg-white border border-slate-900/20 rounded-xl p-4">
+              <p className="text-xs text-slate-600 font-medium">Total Balance Payable</p>
+              <p className={`text-lg font-bold font-num mt-1 ${totalAllDue > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
+                {formatINR(totalAllDue)}
+              </p>
+            </div>
+          </div>
 
-        <div className="flex items-center gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => {
-              setEditingSupId('');
-              setSupForm({ supplier_name: '', contact_person: '', mobile: '', address: '', gstin: '', products_supplied: '', notes: '' });
-              setShowSupModal(true);
-            }}
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Add Supplier
-          </Button>
-          <Button size="sm" onClick={() => setShowPurModal(true)}>
-            <Plus className="w-3.5 h-3.5" />
-            Record Purchase
-          </Button>
-        </div>
-      </div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex p-1 bg-slate-200/70 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setTab('suppliers')}
+                className={`px-3.5 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+                  tab === 'suppliers' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Suppliers ({suppliers.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('purchases')}
+                className={`px-3.5 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+                  tab === 'purchases' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Purchase Bills ({purchases.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('payments')}
+                className={`px-3.5 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+                  tab === 'payments' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Payments ({payments.length})
+              </button>
+            </div>
 
-      <div key={tab} className="animate-tab-enter">
-      {tab === 'suppliers' && (
-        <Panel title="Suppliers & Credit Balances" subtitle="Supplier Balance = Total Purchases − Total Payments.">
-          <DataTable
-            data={suppliers}
-            columns={supCols}
-            searchPlaceholder="Search suppliers..."
-            emptyTitle="No suppliers registered"
-            emptyDescription="Add aluminium profile, uPVC, glass, and hardware suppliers to record purchases and track outstanding payables."
-          />
-        </Panel>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setEditingSupId('');
+                  setSupForm({
+                    supplier_name: '',
+                    contact_person: '',
+                    mobile: '',
+                    address: '',
+                    gstin: '',
+                    products_supplied: '',
+                    notes: '',
+                  });
+                  setShowSupModal(true);
+                }}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add Supplier
+              </Button>
+              <Button size="sm" onClick={() => openNewBillModal()}>
+                <Plus className="w-3.5 h-3.5" />
+                Record Purchase
+              </Button>
+            </div>
+          </div>
+
+          <div key={tab} className="animate-tab-enter">
+            {tab === 'suppliers' && (
+              <Panel
+                title="Suppliers & Running Balances"
+                subtitle="Tap any supplier or Open Book to view their running ledger and deduct payments."
+              >
+                <DataTable
+                  data={suppliers}
+                  columns={supCols}
+                  searchPlaceholder="Search suppliers..."
+                  emptyTitle="No suppliers added"
+                  emptyDescription="Add your glass, aluminium, uPVC, and hardware vendors to track bills and payments."
+                  emptyAction={
+                    <Button size="sm" onClick={() => setShowSupModal(true)}>
+                      Add First Supplier
+                    </Button>
+                  }
+                />
+              </Panel>
+            )}
+
+            {tab === 'purchases' && (
+              <Panel title="Supplier Purchase Bills" subtitle="All bills recorded across suppliers.">
+                <DataTable
+                  data={purchases}
+                  columns={purCols}
+                  searchPlaceholder="Search bills by supplier, description, or bill no..."
+                  emptyTitle="No purchase bills recorded"
+                  emptyDescription="Record supplier bills with a simple description and amount."
+                  emptyAction={
+                    <Button size="sm" onClick={() => openNewBillModal()}>
+                      Record Purchase
+                    </Button>
+                  }
+                />
+              </Panel>
+            )}
+
+            {tab === 'payments' && (
+              <Panel title="Supplier Payment History" subtitle="All cash, UPI, and bank payments deducted from supplier accounts.">
+                <DataTable
+                  data={payments}
+                  columns={payCols}
+                  searchPlaceholder="Search payments..."
+                  emptyTitle="No supplier payments recorded"
+                  emptyDescription="Record full or partial deductions from any supplier's ledger book."
+                />
+              </Panel>
+            )}
+          </div>
+        </>
       )}
-
-      {tab === 'purchases' && (
-        <Panel title="Inventory Purchases" subtitle="Saving a purchase automatically increases available stock in Inventory Master and keeps inventory purchases separate from operating expenses.">
-          <DataTable
-            data={purchases}
-            columns={purCols}
-            searchPlaceholder="Search purchases..."
-            emptyTitle="No purchases recorded"
-            emptyDescription="Record incoming supplier purchase bills to replenish stock automatically."
-          />
-        </Panel>
-      )}
-
-      {tab === 'payments' && (
-        <Panel title="Supplier Payment History">
-          <DataTable
-            data={payments}
-            columns={payCols}
-            searchPlaceholder="Search payments..."
-            emptyTitle="No supplier payments recorded"
-            emptyDescription="Record full or partial payments from the Suppliers tab."
-          />
-        </Panel>
-      )}
-      </div>
 
       {/* Add / Edit Supplier Modal */}
       <Modal
@@ -509,127 +1062,165 @@ export function SuppliersPurchasesModule({
         }}
         title={editingSupId ? 'Edit Supplier' : 'Add Supplier'}
       >
-        <form onSubmit={handleAddSupplier} className="space-y-3.5">
+        <form onSubmit={handleSaveSupplier} className="space-y-3.5">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <FieldLabel required>Supplier Name</FieldLabel>
-              <Input value={supForm.supplier_name} onChange={(e) => setSupForm({ ...supForm, supplier_name: e.target.value })} required />
+              <Input
+                value={supForm.supplier_name}
+                onChange={(e) => setSupForm({ ...supForm, supplier_name: e.target.value })}
+                placeholder="e.g., Mysore Glass"
+                required
+              />
             </div>
             <div>
               <FieldLabel>Contact Person</FieldLabel>
-              <Input value={supForm.contact_person} onChange={(e) => setSupForm({ ...supForm, contact_person: e.target.value })} />
+              <Input
+                value={supForm.contact_person}
+                onChange={(e) => setSupForm({ ...supForm, contact_person: e.target.value })}
+              />
             </div>
             <div>
               <FieldLabel required>Mobile</FieldLabel>
-              <Input value={supForm.mobile} onChange={(e) => setSupForm({ ...supForm, mobile: e.target.value })} required />
+              <Input
+                value={supForm.mobile}
+                onChange={(e) => setSupForm({ ...supForm, mobile: e.target.value })}
+                placeholder="10-digit mobile"
+                required
+              />
             </div>
             <div>
               <FieldLabel>GSTIN</FieldLabel>
-              <Input value={supForm.gstin} onChange={(e) => setSupForm({ ...supForm, gstin: e.target.value.toUpperCase() })} />
-            </div>
-            <div className="sm:col-span-2">
-              <FieldLabel>Address</FieldLabel>
-              <Input value={supForm.address} onChange={(e) => setSupForm({ ...supForm, address: e.target.value })} />
-            </div>
-            <div className="sm:col-span-2">
-              <FieldLabel>Products Supplied</FieldLabel>
-              <Input value={supForm.products_supplied} onChange={(e) => setSupForm({ ...supForm, products_supplied: e.target.value })} placeholder="e.g. uPVC profiles, Toughened glass, SS mesh, locks" />
+              <Input
+                value={supForm.gstin}
+                onChange={(e) => setSupForm({ ...supForm, gstin: e.target.value.toUpperCase() })}
+              />
             </div>
           </div>
+          <div>
+            <FieldLabel>Address</FieldLabel>
+            <Input value={supForm.address} onChange={(e) => setSupForm({ ...supForm, address: e.target.value })} />
+          </div>
+          <div>
+            <FieldLabel>Materials Supplied</FieldLabel>
+            <Input
+              value={supForm.products_supplied}
+              onChange={(e) => setSupForm({ ...supForm, products_supplied: e.target.value })}
+              placeholder="e.g., Toughened Glass, uPVC Profiles, Hardware"
+            />
+          </div>
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={() => setShowSupModal(false)}>Cancel</Button>
-            <Button type="submit" disabled={submitting}>{submitting ? 'Saving...' : 'Save Supplier'}</Button>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => {
+                setShowSupModal(false);
+                setEditingSupId('');
+              }}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? 'Saving...' : editingSupId ? 'Save Changes' : 'Save Supplier'}
+            </Button>
           </div>
         </form>
       </Modal>
 
-      {/* Record Purchase Modal */}
-      <Modal open={showPurModal} onClose={() => setShowPurModal(false)} title="Record Inventory Purchase" subtitle="Stock levels increase automatically on save." maxWidth="max-w-3xl">
-        <form onSubmit={handleAddPurchase} className="space-y-4">
+      {/* Record / Edit Free-Text Purchase Bill Modal */}
+      <Modal
+        open={showPurModal}
+        onClose={() => {
+          setShowPurModal(false);
+          setEditingPurId('');
+        }}
+        title={editingPurId ? 'Edit Supplier Bill' : 'Record Supplier Purchase Bill'}
+        subtitle="Enter a clear description and bill amount. Payments can be deducted anytime from the supplier's ledger."
+        maxWidth="max-w-2xl"
+      >
+        <form onSubmit={handleSavePurchase} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <FieldLabel required>Supplier</FieldLabel>
-              <Select value={purForm.supplier_id} onChange={(e) => setPurForm({ ...purForm, supplier_id: e.target.value })} required>
-                <option value="">-- Choose Supplier --</option>
+              <Select
+                value={purForm.supplier_id}
+                onChange={(e) => setPurForm({ ...purForm, supplier_id: e.target.value })}
+                disabled={Boolean(editingPurId)}
+                required
+              >
+                <option value="">-- Select Supplier --</option>
                 {suppliers.map((s) => (
-                  <option key={String(s.id)} value={String(s.id)}>{String(s.supplier_name)}</option>
+                  <option key={s.id} value={s.id}>
+                    {s.supplier_name}
+                  </option>
                 ))}
               </Select>
             </div>
             <div>
-              <FieldLabel required>Supplier Invoice No.</FieldLabel>
-              <Input value={purForm.invoice_no} onChange={(e) => setPurForm({ ...purForm, invoice_no: e.target.value })} required />
+              <FieldLabel>Bill / Invoice No.</FieldLabel>
+              <Input
+                value={purForm.invoice_no}
+                onChange={(e) => setPurForm({ ...purForm, invoice_no: e.target.value })}
+                placeholder="Optional bill no."
+              />
             </div>
             <div>
-              <FieldLabel required>Purchase Date</FieldLabel>
-              <Input type="date" value={purForm.purchase_date} onChange={(e) => setPurForm({ ...purForm, purchase_date: e.target.value })} required />
+              <FieldLabel required>Bill Date</FieldLabel>
+              <Input
+                type="date"
+                value={purForm.purchase_date}
+                onChange={(e) => setPurForm({ ...purForm, purchase_date: e.target.value })}
+                required
+              />
             </div>
           </div>
 
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <FieldLabel required>Purchased Items</FieldLabel>
+              <FieldLabel required>Bill Description &amp; Amount</FieldLabel>
               <Button
                 type="button"
                 variant="secondary"
                 size="sm"
-                onClick={() => setPurItems([...purItems, { inventory_id: '', qty: '1', purchase_rate: '' }])}
+                onClick={() => setPurLines([...purLines, { description: '', amount: '' }])}
               >
                 + Add Line
               </Button>
             </div>
-            {purItems.map((line, idx) => (
+            {purLines.map((ln, idx) => (
               <div key={idx} className="grid grid-cols-12 gap-2 items-center">
-                <div className="col-span-6">
-                  <Select
-                    value={line.inventory_id}
-                    onChange={(e) => {
-                      const id = e.target.value;
-                      const inv = inventory.find((x) => x.id === id);
-                      setPurItems(
-                        purItems.map((it, i) =>
-                          i === idx ? { ...it, inventory_id: id, purchase_rate: inv?.cost_price || it.purchase_rate } : it
-                        )
-                      );
-                    }}
-                    required
-                  >
-                    <option value="">-- Choose Inventory Item --</option>
-                    {inventory.map((i) => (
-                      <option key={i.id} value={i.id}>{i.item_code} · {i.item_name} ({i.unit})</option>
-                    ))}
-                  </Select>
-                </div>
-                <div className="col-span-2">
+                <div className="col-span-7 sm:col-span-8">
                   <Input
-                    type="number"
-                    step="any"
-                    min="0.01"
-                    placeholder="Qty"
-                    value={line.qty}
-                    onChange={(e) => setPurItems(purItems.map((it, i) => (i === idx ? { ...it, qty: e.target.value } : it)))}
+                    placeholder="e.g., 12mm Toughened Glass / Aluminium Sections"
+                    value={ln.description}
+                    onChange={(e) =>
+                      setPurLines(purLines.map((x, i) => (i === idx ? { ...x, description: e.target.value } : x)))
+                    }
                     required
                   />
                 </div>
-                <div className="col-span-3">
+                <div className="col-span-4 sm:col-span-3">
                   <Input
                     type="number"
                     step="0.01"
-                    min="0"
-                    placeholder="Rate ₹"
-                    value={line.purchase_rate}
-                    onChange={(e) => setPurItems(purItems.map((it, i) => (i === idx ? { ...it, purchase_rate: e.target.value } : it)))}
+                    min="0.01"
+                    placeholder="Amount ₹"
+                    value={ln.amount}
+                    onChange={(e) =>
+                      setPurLines(purLines.map((x, i) => (i === idx ? { ...x, amount: e.target.value } : x)))
+                    }
                     required
                   />
                 </div>
-                <div className="col-span-1 text-center">
-                  {purItems.length > 1 && (
+                <div className="col-span-1 flex justify-end">
+                  {purLines.length > 1 && (
                     <button
                       type="button"
-                      onClick={() => setPurItems(purItems.filter((_, i) => i !== idx))}
+                      onClick={() => setPurLines(purLines.filter((_, i) => i !== idx))}
                       className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                      title="Remove line"
                     >
-                      <Trash2 className="w-4 h-4" />
+                      <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   )}
                 </div>
@@ -640,139 +1231,211 @@ export function SuppliersPurchasesModule({
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-200">
             <div>
               <FieldLabel>GST Amount (₹)</FieldLabel>
-              <Input type="number" step="0.01" min="0" value={purForm.gst_amount} onChange={(e) => setPurForm({ ...purForm, gst_amount: e.target.value })} />
+              <Input
+                type="number"
+                step="0.01"
+                min="0"
+                value={purForm.gst_amount}
+                onChange={(e) => setPurForm({ ...purForm, gst_amount: e.target.value })}
+              />
             </div>
             <div>
-              <FieldLabel>Total Purchase</FieldLabel>
-              <div className="min-h-[40px] flex items-center px-3 rounded-lg bg-slate-100 font-num text-sm font-bold text-slate-900">
+              <FieldLabel>Total Bill</FieldLabel>
+              <div className="h-9 flex items-center px-3 rounded-lg bg-slate-100 font-num font-bold text-slate-900 text-sm">
                 {formatINR(purTotal)}
               </div>
             </div>
-            <div>
-              <FieldLabel>Amount Paid Now (₹)</FieldLabel>
-              <Input type="number" step="0.01" min="0" value={purForm.paid_amount} onChange={(e) => setPurForm({ ...purForm, paid_amount: e.target.value })} />
-            </div>
-            <div>
-              <FieldLabel>Payment Method</FieldLabel>
-              <Select value={purForm.payment_method} onChange={(e) => setPurForm({ ...purForm, payment_method: e.target.value })}>
-                {(settings.paymentMethods || ['Cash', 'UPI', 'Bank Transfer', 'Cheque']).map((m) => (
-                  <option key={m} value={m}>{m}</option>
-                ))}
-              </Select>
-            </div>
+            {!editingPurId && (
+              <>
+                <div>
+                  <FieldLabel>Paid Now (₹)</FieldLabel>
+                  <Input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={purForm.paid_amount}
+                    onChange={(e) => setPurForm({ ...purForm, paid_amount: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <FieldLabel>Payment Mode</FieldLabel>
+                  <Select
+                    value={purForm.payment_method}
+                    onChange={(e) => setPurForm({ ...purForm, payment_method: e.target.value })}
+                  >
+                    {settings.paymentMethods.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              </>
+            )}
           </div>
 
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={() => setShowPurModal(false)}>Cancel</Button>
-            <Button type="submit" disabled={submitting}>{submitting ? 'Saving...' : 'Save Purchase & Increase Stock'}</Button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* Supplier Payment Modal */}
-      <Modal open={Boolean(paySup)} onClose={() => setPaySup(null)} title={`Pay Supplier · ${String(paySup?.supplier_name || '')}`} maxWidth="max-w-md">
-        <form onSubmit={handleRecordSupPayment} className="space-y-3.5">
           <div>
-            <FieldLabel required>Amount (₹)</FieldLabel>
-            <Input type="number" step="0.01" min="1" value={payForm.amount} onChange={(e) => setPayForm({ ...payForm, amount: e.target.value })} required />
+            <FieldLabel>Notes (Optional)</FieldLabel>
+            <Input
+              value={purForm.notes}
+              onChange={(e) => setPurForm({ ...purForm, notes: e.target.value })}
+              placeholder="Any additional note or site reference"
+            />
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <FieldLabel required>Date</FieldLabel>
-              <Input type="date" value={payForm.payment_date} onChange={(e) => setPayForm({ ...payForm, payment_date: e.target.value })} required />
-            </div>
-            <div>
-              <FieldLabel required>Method</FieldLabel>
-              <Select value={payForm.payment_method} onChange={(e) => setPayForm({ ...payForm, payment_method: e.target.value })}>
-                {(settings.paymentMethods || ['Cash', 'UPI', 'Bank Transfer', 'Cheque']).map((m) => (
-                  <option key={m} value={m}>{m}</option>
-                ))}
-              </Select>
-            </div>
-          </div>
-          <div>
-            <FieldLabel>Reference / UTR</FieldLabel>
-            <Input value={payForm.reference_no} onChange={(e) => setPayForm({ ...payForm, reference_no: e.target.value })} />
-          </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={() => setPaySup(null)}>Cancel</Button>
-            <Button type="submit" disabled={submitting}>{submitting ? 'Saving...' : 'Record Payment'}</Button>
-          </div>
-        </form>
-      </Modal>
 
-      {/* Edit Purchase Modal */}
-      <Modal
-        open={Boolean(editingPurchase)}
-        onClose={() => setEditingPurchase(null)}
-        title={`Edit Purchase · ${editingPurchase?.purchase_no || ''}`}
-        subtitle={editingPurchase?.supplier_name || ''}
-        maxWidth="max-w-lg"
-      >
-        <form onSubmit={handleUpdatePurchase} className="space-y-3.5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <FieldLabel required>Supplier Invoice No.</FieldLabel>
-              <Input
-                value={editPurForm.invoice_no}
-                onChange={(e) => setEditPurForm({ ...editPurForm, invoice_no: e.target.value })}
-                required
-              />
-            </div>
-            <div>
-              <FieldLabel required>Purchase Date</FieldLabel>
-              <Input
-                type="date"
-                value={editPurForm.purchase_date}
-                onChange={(e) => setEditPurForm({ ...editPurForm, purchase_date: e.target.value })}
-                required
-              />
-            </div>
-            <div>
-              <FieldLabel>GST Amount (₹)</FieldLabel>
-              <Input
-                type="number"
-                step="0.01"
-                min="0"
-                value={editPurForm.gst_amount}
-                onChange={(e) => setEditPurForm({ ...editPurForm, gst_amount: e.target.value })}
-              />
-            </div>
-            <div>
-              <FieldLabel required>Total Amount (₹)</FieldLabel>
-              <Input
-                type="number"
-                step="0.01"
-                min="0"
-                value={editPurForm.total_amount}
-                onChange={(e) => setEditPurForm({ ...editPurForm, total_amount: e.target.value })}
-                required
-              />
-            </div>
-            <div>
-              <FieldLabel>Paid Amount (₹)</FieldLabel>
-              <Input
-                type="number"
-                step="0.01"
-                min="0"
-                value={editPurForm.paid_amount}
-                onChange={(e) => setEditPurForm({ ...editPurForm, paid_amount: e.target.value })}
-              />
-            </div>
-            <div>
-              <FieldLabel>Notes</FieldLabel>
-              <Input
-                value={editPurForm.notes}
-                onChange={(e) => setEditPurForm({ ...editPurForm, notes: e.target.value })}
-              />
-            </div>
-          </div>
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="secondary" onClick={() => setEditingPurchase(null)}>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => {
+                setShowPurModal(false);
+                setEditingPurId('');
+              }}
+            >
               Cancel
             </Button>
             <Button type="submit" disabled={submitting}>
-              {submitting ? 'Saving...' : 'Save Changes'}
+              {submitting ? 'Saving...' : editingPurId ? 'Update Bill' : 'Save Purchase Bill'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Brought Forward Balance Modal */}
+      <Modal
+        open={showOpeningModal}
+        onClose={() => setShowOpeningModal(false)}
+        title="Add Brought Forward Balance"
+        subtitle="Carry over an existing closing balance from your physical collection book."
+        maxWidth="max-w-md"
+      >
+        <form onSubmit={handleSaveOpeningBalance} className="space-y-3.5">
+          <div>
+            <FieldLabel required>As of Date</FieldLabel>
+            <Input
+              type="date"
+              value={openingForm.date}
+              onChange={(e) => setOpeningForm({ ...openingForm, date: e.target.value })}
+              required
+            />
+          </div>
+          <div>
+            <FieldLabel required>Brought Forward Amount (₹)</FieldLabel>
+            <Input
+              type="number"
+              step="0.01"
+              min="0.01"
+              placeholder="e.g., 59240"
+              value={openingForm.amount}
+              onChange={(e) => setOpeningForm({ ...openingForm, amount: e.target.value })}
+              required
+            />
+          </div>
+          <div>
+            <FieldLabel>Note</FieldLabel>
+            <Input
+              value={openingForm.notes}
+              onChange={(e) => setOpeningForm({ ...openingForm, notes: e.target.value })}
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" onClick={() => setShowOpeningModal(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? 'Saving...' : 'Add Balance'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Record / Edit Supplier Payment Modal */}
+      <Modal
+        open={showPayModal}
+        onClose={() => {
+          setShowPayModal(false);
+          setEditingPayId('');
+        }}
+        title={
+          editingPayId
+            ? 'Edit Supplier Payment'
+            : `Record Payment · ${activePaySupplier?.supplier_name || 'Supplier'}`
+        }
+        subtitle={
+          !editingPayId && activePaySupplier
+            ? `Current Balance Due: ${formatINR(activePaySupplier.balance_due)}`
+            : undefined
+        }
+        maxWidth="max-w-md"
+      >
+        <form onSubmit={handleSavePayment} className="space-y-3.5">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <FieldLabel required>Payment Date</FieldLabel>
+              <Input
+                type="date"
+                value={payForm.payment_date}
+                onChange={(e) => setPayForm({ ...payForm, payment_date: e.target.value })}
+                required
+              />
+            </div>
+            <div>
+              <FieldLabel required>Amount Paid (₹)</FieldLabel>
+              <Input
+                type="number"
+                step="0.01"
+                min="0.01"
+                placeholder="e.g., 10000"
+                value={payForm.amount}
+                onChange={(e) => setPayForm({ ...payForm, amount: e.target.value })}
+                required
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <FieldLabel required>Payment Mode</FieldLabel>
+              <Select
+                value={payForm.payment_method}
+                onChange={(e) => setPayForm({ ...payForm, payment_method: e.target.value })}
+              >
+                {settings.paymentMethods.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <FieldLabel>Reference / Receipt No.</FieldLabel>
+              <Input
+                value={payForm.reference_no}
+                onChange={(e) => setPayForm({ ...payForm, reference_no: e.target.value })}
+                placeholder="Optional ref"
+              />
+            </div>
+          </div>
+          <div>
+            <FieldLabel>Notes</FieldLabel>
+            <Input
+              value={payForm.notes}
+              onChange={(e) => setPayForm({ ...payForm, notes: e.target.value })}
+              placeholder="e.g., Weekly cash paid"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => {
+                setShowPayModal(false);
+                setEditingPayId('');
+              }}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? 'Saving...' : editingPayId ? 'Update Payment' : 'Deduct Payment'}
             </Button>
           </div>
         </form>
@@ -780,14 +1443,14 @@ export function SuppliersPurchasesModule({
 
       <ConfirmDialog
         open={Boolean(pendingDelete)}
-        title={
+        title={`Remove ${
           pendingDelete?.type === 'supplier'
-            ? 'Remove Supplier'
+            ? 'Supplier'
             : pendingDelete?.type === 'purchase'
-            ? 'Remove Purchase'
-            : 'Remove Supplier Payment'
-        }
-        message={pendingDelete ? `Remove ${pendingDelete.label} permanently from Google Sheets?` : ''}
+            ? 'Supplier Bill'
+            : 'Supplier Payment'
+        }`}
+        message={`Are you sure you want to remove "${pendingDelete?.label || ''}"? This cannot be undone and will recalculate the running balance immediately.`}
         confirmLabel="Remove"
         danger
         loading={submitting}

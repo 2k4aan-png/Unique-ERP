@@ -5,6 +5,7 @@ import {
   ShoppingCart,
   Tag,
   CalendarCheck,
+  Banknote,
   Wallet,
   Truck,
   BarChart3,
@@ -31,6 +32,9 @@ const RatesModule = lazy(() =>
 const AttendanceModule = lazy(() =>
   import('./modules/AttendanceModule').then((m) => ({ default: m.AttendanceModule }))
 );
+const PayrollModule = lazy(() =>
+  import('./modules/PayrollModule').then((m) => ({ default: m.PayrollModule }))
+);
 const IncomeExpensesModule = lazy(() =>
   import('./modules/IncomeExpensesModule').then((m) => ({ default: m.IncomeExpensesModule }))
 );
@@ -50,6 +54,7 @@ type NavId =
   | 'hardware-sales'
   | 'rates'
   | 'attendance'
+  | 'payroll'
   | 'income-expenses'
   | 'suppliers-purchases'
   | 'reports'
@@ -61,6 +66,7 @@ const NAV_ITEMS: Array<{ id: NavId; label: string; icon: React.ComponentType<{ c
   { id: 'hardware-sales', label: 'Hardware Sales', icon: ShoppingCart },
   { id: 'rates', label: 'Rates', icon: Tag },
   { id: 'attendance', label: 'Attendance', icon: CalendarCheck },
+  { id: 'payroll', label: 'Payroll', icon: Banknote },
   { id: 'income-expenses', label: 'Income & Expenses', icon: Wallet },
   { id: 'suppliers-purchases', label: 'Suppliers & Purchases', icon: Truck },
   { id: 'reports', label: 'Reports', icon: BarChart3 },
@@ -291,6 +297,8 @@ export default function App() {
               {activeNav === 'rates' && <RatesModule onNotify={notify} />}
 
               {activeNav === 'attendance' && <AttendanceModule onNotify={notify} />}
+
+              {activeNav === 'payroll' && <PayrollModule settings={settings} onNotify={notify} />}
 
               {activeNav === 'income-expenses' && (
                 <IncomeExpensesModule

@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ChevronDown, ChevronUp, ChevronsUpDown, Search, X } from 'lucide-react';
 import { clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -134,16 +135,36 @@ export function Modal({
   maxWidth?: string;
   children: React.ReactNode;
 }) {
-  if (!open) return null;
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-[1.5px] p-2.5 pb-20 sm:p-4 overflow-y-auto animate-modal-backdrop">
+  React.useEffect(() => {
+    if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open, onClose]);
+
+  if (!open || typeof document === 'undefined') return null;
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/50 backdrop-blur-[1.5px] p-3 sm:p-5 overflow-y-auto animate-modal-backdrop"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div
         className={cn(
-          'w-full bg-white rounded-xl border border-slate-200 shadow-xl my-auto flex flex-col max-h-[80dvh] sm:max-h-[86vh] animate-modal-panel',
+          'w-full bg-white rounded-xl border border-slate-200 shadow-xl my-auto flex flex-col max-h-[88dvh] sm:max-h-[90vh] animate-modal-panel',
           maxWidth
         )}
       >
-        <div className="flex items-start justify-between gap-3 px-3.5 py-3 sm:px-5 sm:py-4 border-b border-slate-200 shrink-0">
+        <div className="flex items-start justify-between gap-3 px-4 py-3 sm:px-5 sm:py-4 border-b border-slate-200 shrink-0">
           <div className="min-w-0">
             <h3 className="text-sm sm:text-base font-semibold text-slate-900">{title}</h3>
             {subtitle && <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5 leading-snug">{subtitle}</p>}
@@ -157,9 +178,10 @@ export function Modal({
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="p-3.5 sm:p-5 overflow-y-auto">{children}</div>
+        <div className="p-4 sm:p-5 overflow-y-auto">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 

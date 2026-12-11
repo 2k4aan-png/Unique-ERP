@@ -9,6 +9,7 @@ import {
   Plus,
   Trash2,
   UserPlus,
+  Users,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { BusinessSettings, formatDateDDMMYYYY, formatINR, todayISO } from '../../shared/types';
@@ -34,11 +35,40 @@ interface PayrollWorker {
   payment_type: string;
   assigned_rate: string;
   notes: string;
+  worker_category: 'TEAM' | 'STAFF' | 'PIECEWORK';
+  team_id?: string;
+  team_name?: string;
+  team_member_ids?: string[];
+  team_member_names?: string[];
+  team_size?: number;
   total_earned: number;
   total_paid: number;
   balance_due: number;
   work_count: number;
   payout_count: number;
+}
+
+interface PayrollTeam {
+  id: string;
+  name: string;
+  head_employee_id: string;
+  head_name: string;
+  head_mobile: string;
+  member_ids: string[];
+  member_names: string[];
+  team_size: number;
+  notes: string;
+  total_earned: number;
+  total_paid: number;
+  balance_due: number;
+}
+
+interface StaffEmployeeOption {
+  id: string;
+  employee_code: string;
+  name: string;
+  mobile: string;
+  work_type: string;
 }
 
 interface SqftLine {
@@ -121,20 +151,34 @@ export function PayrollModule({
   onNotify: (msg: string, tone?: 'info' | 'error') => void;
 }) {
   const [workers, setWorkers] = useState<PayrollWorker[]>([]);
+  const [teams, setTeams] = useState<PayrollTeam[]>([]);
+  const [allStaffEmployees, setAllStaffEmployees] = useState<StaffEmployeeOption[]>([]);
   const [workEntries, setWorkEntries] = useState<PayrollWorkEntry[]>([]);
   const [payouts, setPayouts] = useState<PayrollPayout[]>([]);
   const [projects, setProjects] = useState<ProjectOption[]>([]);
   const [initialLoading, setInitialLoading] = useState(true);
   const [selectedWorkerId, setSelectedWorkerId] = useState<string>('');
+  const [directoryTab, setDirectoryTab] = useState<'ALL' | 'TEAM' | 'STAFF' | 'PIECEWORK'>('ALL');
   const [submitting, setSubmitting] = useState(false);
 
-  // Add / Edit Team Head / Worker modal
+  // Create / Edit Team modal (assign Team Head + Members from existing Employees list)
+  const [showTeamModal, setShowTeamModal] = useState(false);
+  const [editingTeamId, setEditingTeamId] = useState('');
+  const [teamForm, setTeamForm] = useState({
+    name: '',
+    head_employee_id: '',
+    member_ids: [] as string[],
+    notes: '',
+  });
+
+  // Add Piecework / Fitting Worker modal (or edit worker payroll rate / details)
   const [showWorkerModal, setShowWorkerModal] = useState(false);
   const [editingWorkerId, setEditingWorkerId] = useState('');
+  const [editingWorkerCategory, setEditingWorkerCategory] = useState<'TEAM' | 'STAFF' | 'PIECEWORK'>('PIECEWORK');
   const [workerForm, setWorkerForm] = useState({
     name: '',
     mobile: '',
-    work_type: 'Team Head',
+    work_type: 'Fitting / Piecework',
     payment_type: 'Piecework' as 'Piecework' | 'Daily Wages' | 'Fixed Salary',
     assigned_rate: '',
     opening_balance: '',
@@ -165,6 +209,7 @@ export function PayrollModule({
   const [attTo, setAttTo] = useState(todayISO());
   const [pullingAtt, setPullingAtt] = useState(false);
   const [attSummaryNote, setAttSummaryNote] = useState('');
+  const [attTeamDaysOption, setAttTeamDaysOption] = useState<{ days: number; count: number } | null>(null);
 
   // Brought Forward Balance modal
   const [showOpeningModal, setShowOpeningModal] = useState(false);
@@ -187,7 +232,7 @@ export function PayrollModule({
   });
 
   const [pendingDelete, setPendingDelete] = useState<{
-    kind: 'work' | 'payout';
+    kind: 'work' | 'payout' | 'worker' | 'team';
     id: string;
     label: string;
   } | null>(null);
@@ -196,11 +241,15 @@ export function PayrollModule({
     try {
       const res = await apiRequest<{
         workers: PayrollWorker[];
+        teams: PayrollTeam[];
+        allStaffEmployees: StaffEmployeeOption[];
         workEntries: PayrollWorkEntry[];
         payouts: PayrollPayout[];
         projects: ProjectOption[];
       }>('/api/payroll-book');
       setWorkers(res.workers || []);
+      setTeams(res.teams || []);
+      setAllStaffEmployees(res.allStaffEmployees || []);
       setWorkEntries(res.workEntries || []);
       setPayouts(res.payouts || []);
       setProjects(res.projects || []);
@@ -215,9 +264,49 @@ export function PayrollModule({
     loadAll();
   }, []);
 
+  const teamWorkers = useMemo(
+    () => workers.filter((w) => w.worker_category === 'TEAM'),
+    [workers]
+  );
+
+  const staffWorkers = useMemo(
+    () => workers.filter((w) => w.worker_category === 'STAFF'),
+    [workers]
+  );
+
+  const pieceworkWorkers = useMemo(
+    () => workers.filter((w) => w.worker_category === 'PIECEWORK'),
+    [workers]
+  );
+
+  const visibleWorkers = useMemo(() => {
+    if (directoryTab === 'TEAM') return teamWorkers;
+    if (directoryTab === 'STAFF') return staffWorkers;
+    if (directoryTab === 'PIECEWORK') return pieceworkWorkers;
+    return workers;
+  }, [directoryTab, workers, teamWorkers, staffWorkers, pieceworkWorkers]);
+
+  // Map of employee_id -> team name for other teams (prevents double-assigning an employee to two teams)
+  const takenByOtherTeamMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const t of teams) {
+      if (t.id === editingTeamId) continue;
+      map.set(t.head_employee_id, t.name);
+      for (const mid of t.member_ids) {
+        map.set(mid, t.name);
+      }
+    }
+    return map;
+  }, [teams, editingTeamId]);
+
   const selectedWorker = useMemo(
     () => workers.find((w) => w.id === selectedWorkerId) || null,
     [workers, selectedWorkerId]
+  );
+
+  const workTargetWorker = useMemo(
+    () => workers.find((w) => w.id === workForm.employee_id) || null,
+    [workers, workForm.employee_id]
   );
 
   const payTargetWorker = useMemo(
@@ -305,10 +394,11 @@ export function PayrollModule({
 
   const openAddWorkerModal = () => {
     setEditingWorkerId('');
+    setEditingWorkerCategory('PIECEWORK');
     setWorkerForm({
       name: '',
       mobile: '',
-      work_type: 'Team Head',
+      work_type: 'Fitting / Piecework',
       payment_type: 'Piecework',
       assigned_rate: '',
       opening_balance: '',
@@ -319,10 +409,11 @@ export function PayrollModule({
 
   const openEditWorkerModal = (w: PayrollWorker) => {
     setEditingWorkerId(w.id);
+    setEditingWorkerCategory(w.worker_category || 'STAFF');
     setWorkerForm({
       name: w.name || '',
       mobile: w.mobile || '',
-      work_type: w.work_type || 'Team Head',
+      work_type: w.work_type || (w.worker_category === 'PIECEWORK' ? 'Fitting / Piecework' : 'Staff'),
       payment_type:
         w.payment_type === 'Daily Wages' || w.payment_type === 'Fixed Salary'
           ? w.payment_type
@@ -335,13 +426,18 @@ export function PayrollModule({
   };
 
   const openAddWorkModal = (defaultEmpId = '') => {
-    const empId = defaultEmpId || selectedWorkerId || workers[0]?.id || '';
+    const empId = defaultEmpId || selectedWorkerId || visibleWorkers[0]?.id || workers[0]?.id || '';
     const emp = workers.find((w) => w.id === empId);
     const initialMode: 'SQFT' | 'DAY' | 'LUMPSUM' =
-      emp?.payment_type === 'Daily Wages' ? 'DAY' : 'SQFT';
+      emp?.worker_category === 'PIECEWORK' || emp?.worker_category === 'TEAM'
+        ? 'SQFT'
+        : emp?.payment_type === 'Daily Wages'
+        ? 'DAY'
+        : 'SQFT';
     setEditingWorkId('');
     setWorkMode(initialMode);
     setAttSummaryNote('');
+    setAttTeamDaysOption(null);
     setWorkForm({
       employee_id: empId,
       project_id: '',
@@ -425,27 +521,95 @@ export function PayrollModule({
     setShowPayModal(true);
   };
 
+  const openCreateTeamModal = () => {
+    setEditingTeamId('');
+    setTeamForm({
+      name: '',
+      head_employee_id: '',
+      member_ids: [],
+      notes: '',
+    });
+    setShowTeamModal(true);
+  };
+
+  const openEditTeamModal = (teamId: string) => {
+    const t = teams.find((x) => x.id === teamId);
+    if (!t) return;
+    setEditingTeamId(t.id);
+    setTeamForm({
+      name: t.name,
+      head_employee_id: t.head_employee_id,
+      member_ids: [...t.member_ids],
+      notes: t.notes || '',
+    });
+    setShowTeamModal(true);
+  };
+
+  const handleSaveTeam = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!teamForm.name.trim()) {
+      onNotify('Enter a team name.', 'error');
+      return;
+    }
+    if (!teamForm.head_employee_id) {
+      onNotify('Select a Team Head from your Employees list.', 'error');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const payload = {
+        name: teamForm.name.trim(),
+        head_employee_id: teamForm.head_employee_id,
+        member_ids: teamForm.member_ids.filter((id) => id !== teamForm.head_employee_id),
+        notes: teamForm.notes.trim(),
+      };
+      if (editingTeamId) {
+        await apiRequest(`/api/payroll-book/teams/${editingTeamId}`, { method: 'PUT', body: payload });
+        onNotify(`Team "${payload.name}" updated.`);
+      } else {
+        await apiRequest('/api/payroll-book/teams', { method: 'POST', body: payload });
+        onNotify(`Created team "${payload.name}". Only the Team Head will appear in Payroll.`);
+      }
+      setShowTeamModal(false);
+      setEditingTeamId('');
+      await loadAll();
+    } catch (err) {
+      onNotify((err as Error).message, 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handlePullAttendanceDays = async () => {
     if (!workForm.employee_id) {
-      onNotify('Select a worker first.', 'error');
+      onNotify('Select an employee or team head first.', 'error');
       return;
     }
     setPullingAtt(true);
+    setAttTeamDaysOption(null);
     try {
       const res = await apiRequest<{
         presentDays: number;
         halfDays: number;
         absentDays: number;
         payableDays: number;
+        isTeamHead?: boolean;
+        teamMemberCount?: number;
+        teamPayableDays?: number;
       }>(
         `/api/payroll-book/attendance-days?employee_id=${encodeURIComponent(workForm.employee_id)}&from=${encodeURIComponent(attFrom)}&to=${encodeURIComponent(attTo)}`
       );
       setWorkForm((prev) => ({ ...prev, days: String(res.payableDays || '') }));
       setAttSummaryNote(
-        `${res.presentDays} present, ${res.halfDays} half-day → ${res.payableDays} payable day${res.payableDays === 1 ? '' : 's'}`
+        res.isTeamHead && res.teamMemberCount && res.teamMemberCount > 1
+          ? `Head: ${res.payableDays} day${res.payableDays === 1 ? '' : 's'} · Team total (${res.teamMemberCount} members): ${res.teamPayableDays || 0} man-days`
+          : `${res.presentDays} present, ${res.halfDays} half-day → ${res.payableDays} payable day${res.payableDays === 1 ? '' : 's'}`
       );
-      if (res.payableDays === 0) {
-        onNotify('No attendance marked for this worker in the chosen dates.', 'info');
+      if (res.isTeamHead && res.teamMemberCount && res.teamMemberCount > 1 && (res.teamPayableDays || 0) > 0) {
+        setAttTeamDaysOption({ days: res.teamPayableDays || 0, count: res.teamMemberCount });
+      }
+      if (res.payableDays === 0 && !res.teamPayableDays) {
+        onNotify('No attendance marked in the chosen dates.', 'info');
       }
     } catch (err) {
       onNotify((err as Error).message, 'error');
@@ -459,32 +623,39 @@ export function PayrollModule({
     setSubmitting(true);
     try {
       if (editingWorkerId) {
+        const body =
+          editingWorkerCategory !== 'PIECEWORK'
+            ? {
+                payment_type: workerForm.payment_type,
+                assigned_rate: Number(workerForm.assigned_rate) || 0,
+              }
+            : {
+                name: workerForm.name,
+                mobile: workerForm.mobile,
+                work_type: workerForm.work_type || 'Fitting / Piecework',
+                payment_type: 'Piecework',
+                assigned_rate: Number(workerForm.assigned_rate) || 0,
+                notes: workerForm.notes,
+              };
         await apiRequest(`/api/employees/${editingWorkerId}`, {
           method: 'PUT',
-          body: {
-            name: workerForm.name,
-            mobile: workerForm.mobile,
-            work_type: workerForm.work_type,
-            payment_type: workerForm.payment_type,
-            assigned_rate: Number(workerForm.assigned_rate) || 0,
-            notes: workerForm.notes,
-          },
+          body,
         });
-        onNotify('Worker details updated.');
+        onNotify(editingWorkerCategory === 'STAFF' ? 'Payroll rate updated.' : 'Piecework worker updated.');
       } else {
         await apiRequest('/api/payroll-book/workers', {
           method: 'POST',
           body: {
             name: workerForm.name,
             mobile: workerForm.mobile,
-            work_type: workerForm.work_type,
-            payment_type: workerForm.payment_type,
+            work_type: workerForm.work_type || 'Fitting / Piecework',
+            payment_type: 'Piecework',
             assigned_rate: Number(workerForm.assigned_rate) || 0,
             opening_balance: Number(workerForm.opening_balance) || 0,
             notes: workerForm.notes,
           },
         });
-        onNotify(`Added ${workerForm.name} to Payroll.`);
+        onNotify(`Added ${workerForm.name} as Piecework / Fitting worker.`);
       }
       setShowWorkerModal(false);
       setEditingWorkerId('');
@@ -644,9 +815,18 @@ export function PayrollModule({
       if (pendingDelete.kind === 'work') {
         await apiRequest(`/api/payroll-book/work/${pendingDelete.id}`, { method: 'DELETE' });
         onNotify('Work entry removed.');
-      } else {
+      } else if (pendingDelete.kind === 'payout') {
         await apiRequest(`/api/payroll-book/payouts/${pendingDelete.id}`, { method: 'DELETE' });
         onNotify('Payment & linked Operating Expense removed.');
+      } else if (pendingDelete.kind === 'team') {
+        await apiRequest(`/api/payroll-book/teams/${pendingDelete.id}`, { method: 'DELETE' });
+        onNotify(`Team "${pendingDelete.label}" dissolved. Members now appear individually in Payroll.`);
+        setShowTeamModal(false);
+        setEditingTeamId('');
+      } else {
+        await apiRequest(`/api/payroll-book/workers/${pendingDelete.id}`, { method: 'DELETE' });
+        onNotify(`Removed piecework worker ${pendingDelete.label}.`);
+        if (selectedWorkerId === pendingDelete.id) setSelectedWorkerId('');
       }
       setPendingDelete(null);
       await loadAll();
@@ -659,22 +839,49 @@ export function PayrollModule({
 
   const workerCols: ColumnDef<PayrollWorker>[] = [
     {
-      header: 'Team Head / Worker',
+      header: 'Team Head / Employee / Worker',
       accessorKey: 'name',
-      cell: ({ row }) => (
-        <button
-          type="button"
-          onClick={() => setSelectedWorkerId(row.original.id)}
-          className="text-left group cursor-pointer"
-        >
-          <p className="font-semibold text-slate-900 group-hover:text-blue-700 group-hover:underline">
-            {row.original.name}
-          </p>
-          <p className="text-xs text-slate-500">
-            {[row.original.work_type || 'Staff', row.original.mobile].filter(Boolean).join(' · ')}
-          </p>
-        </button>
-      ),
+      cell: ({ row }) => {
+        const w = row.original;
+        const isTeam = w.worker_category === 'TEAM';
+        const isPiecework = w.worker_category === 'PIECEWORK';
+        return (
+          <button
+            type="button"
+            onClick={() => setSelectedWorkerId(w.id)}
+            className="text-left group cursor-pointer"
+          >
+            <p className="font-semibold text-slate-900 group-hover:text-blue-700 group-hover:underline">
+              {w.name}
+              {isTeam && w.team_name ? (
+                <span className="font-normal text-slate-500"> · {w.team_name}</span>
+              ) : null}
+            </p>
+            <p className="text-xs text-slate-500">
+              <span
+                className={
+                  isTeam
+                    ? 'text-slate-900 font-semibold'
+                    : isPiecework
+                    ? 'text-blue-700 font-medium'
+                    : 'text-emerald-700 font-medium'
+                }
+              >
+                {isTeam
+                  ? `Team Head (${w.team_size || 1})`
+                  : isPiecework
+                  ? 'Piecework / Fitting'
+                  : 'Employee'}
+              </span>
+              {isTeam && w.team_member_names && w.team_member_names.length > 0
+                ? ` · Team: ${w.team_member_names.join(', ')}`
+                : [w.work_type, w.mobile].filter(Boolean).length > 0
+                ? ` · ${[w.work_type, w.mobile].filter(Boolean).join(' · ')}`
+                : ''}
+            </p>
+          </button>
+        );
+      },
     },
     {
       header: 'Total Earned',
@@ -740,26 +947,71 @@ export function PayrollModule({
                 Back
               </Button>
               <div className="min-w-0">
-                <h2 className="text-base font-bold text-slate-900 truncate">{selectedWorker.name}</h2>
-                <p className="text-xs text-slate-500 truncate">
-                  {[
-                    selectedWorker.work_type || 'Staff',
-                    selectedWorker.mobile,
-                    Number(selectedWorker.assigned_rate || 0) > 0
-                      ? `Default rate: ${formatINR(selectedWorker.assigned_rate)}`
-                      : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
+                <h2 className="text-base font-bold text-slate-900 truncate">
+                  {selectedWorker.name}
+                  {selectedWorker.worker_category === 'TEAM' && selectedWorker.team_name
+                    ? ` · ${selectedWorker.team_name}`
+                    : ''}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  {selectedWorker.worker_category === 'TEAM'
+                    ? [
+                        `Team Head (Paid for whole team of ${selectedWorker.team_size || 1})`,
+                        selectedWorker.team_member_names && selectedWorker.team_member_names.length > 0
+                          ? `Members: ${selectedWorker.team_member_names.join(', ')}`
+                          : 'No members added yet',
+                        selectedWorker.mobile,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')
+                    : [
+                        selectedWorker.worker_category === 'PIECEWORK'
+                          ? 'Piecework / Fitting Worker'
+                          : 'Employee (From Employees List)',
+                        selectedWorker.work_type,
+                        selectedWorker.mobile,
+                        Number(selectedWorker.assigned_rate || 0) > 0
+                          ? `Default rate: ${formatINR(selectedWorker.assigned_rate)}`
+                          : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
                 </p>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {selectedWorker.worker_category === 'TEAM' && selectedWorker.team_id && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => openEditTeamModal(selectedWorker.team_id!)}
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  Edit Team
+                </Button>
+              )}
               <Button variant="secondary" size="sm" onClick={() => openEditWorkerModal(selectedWorker)}>
                 <Pencil className="w-3.5 h-3.5" />
-                Edit
+                {selectedWorker.worker_category === 'PIECEWORK' ? 'Edit Worker' : 'Pay Rate'}
               </Button>
+              {selectedWorker.worker_category === 'PIECEWORK' && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() =>
+                    setPendingDelete({
+                      kind: 'worker',
+                      id: selectedWorker.id,
+                      label: selectedWorker.name,
+                    })
+                  }
+                  className="text-red-600 hover:bg-red-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Remove
+                </Button>
+              )}
               <Button
                 variant="secondary"
                 size="sm"
@@ -960,13 +1212,17 @@ export function PayrollModule({
           </div>
 
           <Panel
-            title="Team Heads & Staff Payroll Ledger"
-            subtitle="Includes staff from Attendance plus custom Team Heads. Click any name to view their running ledger book."
+            title="Payroll Ledger"
+            subtitle="Group employees into a Team under one Team Head to pay the whole team through him, or track individual employees and Piecework / Fitting workers."
             action={
               <div className="flex flex-wrap items-center gap-2">
+                <Button variant="secondary" size="sm" onClick={openCreateTeamModal}>
+                  <Users className="w-3.5 h-3.5" />
+                  Create Team
+                </Button>
                 <Button variant="secondary" size="sm" onClick={openAddWorkerModal}>
                   <UserPlus className="w-3.5 h-3.5" />
-                  Add Team Head
+                  Add Piecework / Fitting Worker
                 </Button>
                 <Button variant="secondary" size="sm" onClick={() => openAddWorkModal()}>
                   <Plus className="w-3.5 h-3.5" />
@@ -979,114 +1235,406 @@ export function PayrollModule({
               </div>
             }
           >
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex flex-wrap p-1 bg-slate-200/70 rounded-lg">
+                {(
+                  [
+                    ['ALL', `All (${workers.length})`],
+                    ['TEAM', `Teams (${teamWorkers.length})`],
+                    ['STAFF', `Individual Employees (${staffWorkers.length})`],
+                    ['PIECEWORK', `Piecework / Fitting (${pieceworkWorkers.length})`],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setDirectoryTab(key)}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors ${
+                      directoryTab === key
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <p className="text-xs text-slate-500">
+                {directoryTab === 'TEAM'
+                  ? 'Pay only the Team Head as a whole — teammates are automatically folded under him.'
+                  : directoryTab === 'STAFF'
+                  ? 'Employees from Attendance → Employees not assigned to a team.'
+                  : directoryTab === 'PIECEWORK'
+                  ? 'Fitting & piecework workers only (not included in Daily Attendance).'
+                  : 'Click any name to open their running account ledger.'}
+              </p>
+            </div>
+
+            {directoryTab === 'TEAM' && teams.length > 0 && (
+              <div className="mb-4 grid grid-cols-1 md:grid-cols-2 gap-3">
+                {teams.map((t) => (
+                  <div
+                    key={t.id}
+                    className="border border-slate-200 rounded-xl p-3.5 bg-slate-50/60 flex items-start justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-slate-900 truncate">{t.name}</p>
+                      <p className="text-xs text-slate-700 mt-0.5">
+                        Team Head (Paid): <strong className="text-slate-900">{t.head_name}</strong>
+                      </p>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {t.member_names.length > 0
+                          ? `Teammates (${t.member_names.length}): ${t.member_names.join(', ')}`
+                          : 'No teammates assigned yet'}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <Button size="sm" variant="secondary" onClick={() => setSelectedWorkerId(t.head_employee_id)}>
+                        Ledger
+                      </Button>
+                      <Button size="sm" variant="secondary" onClick={() => openEditTeamModal(t.id)}>
+                        <Pencil className="w-3.5 h-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
             <DataTable
-              data={workers}
+              data={visibleWorkers}
               columns={workerCols}
-              searchPlaceholder="Search by worker or team head name..."
-              emptyTitle="No workers or team heads yet"
-              emptyDescription="Add a Team Head or staff member to start calculating Sq.Ft., Daily, or Lumpsum work and tracking payments."
+              searchPlaceholder="Search by name, team, role, or phone..."
+              emptyTitle={
+                directoryTab === 'TEAM'
+                  ? 'No teams created yet'
+                  : directoryTab === 'STAFF'
+                  ? 'No individual employees left unassigned'
+                  : directoryTab === 'PIECEWORK'
+                  ? 'No piecework / fitting workers added yet'
+                  : 'No employees or piecework workers yet'
+              }
+              emptyDescription={
+                directoryTab === 'TEAM'
+                  ? 'Group employees from Attendance → Employees under one Team Head so you pay only him as a whole.'
+                  : directoryTab === 'STAFF'
+                  ? 'All current employees are grouped into teams, or add more employees in Attendance → Employees.'
+                  : 'Add a Piecework / Fitting worker to track Sq.Ft. or lumpsum fitting work and payments separately from Daily Attendance.'
+              }
               emptyAction={
-                <Button size="sm" onClick={openAddWorkerModal}>
-                  Add Team Head
-                </Button>
+                directoryTab === 'TEAM' ? (
+                  <Button size="sm" onClick={openCreateTeamModal}>
+                    Create First Team
+                  </Button>
+                ) : directoryTab !== 'STAFF' ? (
+                  <Button size="sm" onClick={openAddWorkerModal}>
+                    Add Piecework / Fitting Worker
+                  </Button>
+                ) : undefined
               }
             />
           </Panel>
         </>
       )}
 
-      {/* Add / Edit Team Head or Worker Modal */}
+      {/* Create / Edit Team Modal */}
+      <Modal
+        open={showTeamModal}
+        onClose={() => {
+          setShowTeamModal(false);
+          setEditingTeamId('');
+        }}
+        title={editingTeamId ? 'Edit Team' : 'Create Employee Team'}
+        subtitle="Pick one Team Head and his teammates from your existing Employees list. You will pay only the Team Head as a whole."
+        maxWidth="max-w-lg"
+      >
+        <form onSubmit={handleSaveTeam} className="space-y-4">
+          {allStaffEmployees.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-4 text-xs text-slate-600">
+              No regular employees found yet. Add your employees in <strong>Attendance → Employees</strong> first, then group them into a team here.
+            </div>
+          ) : (
+            <>
+              <div>
+                <FieldLabel required>Team Name</FieldLabel>
+                <Input
+                  value={teamForm.name}
+                  onChange={(e) => setTeamForm({ ...teamForm, name: e.target.value })}
+                  placeholder="e.g., Fabrication Team, Site Fitting Team A"
+                  required
+                />
+              </div>
+
+              <div>
+                <FieldLabel required>Team Head (Who manages the team &amp; receives full payment)</FieldLabel>
+                <Select
+                  value={teamForm.head_employee_id}
+                  onChange={(e) => {
+                    const nextHead = e.target.value;
+                    setTeamForm((prev) => ({
+                      ...prev,
+                      head_employee_id: nextHead,
+                      member_ids: prev.member_ids.filter((id) => id !== nextHead),
+                    }));
+                  }}
+                  required
+                >
+                  <option value="">-- Select Team Head from Employees --</option>
+                  {allStaffEmployees.map((emp) => {
+                    const otherTeam = takenByOtherTeamMap.get(emp.id);
+                    return (
+                      <option key={emp.id} value={emp.id} disabled={Boolean(otherTeam)}>
+                        {emp.name}
+                        {emp.work_type ? ` (${emp.work_type})` : ''}
+                        {otherTeam ? ` — already in ${otherTeam}` : ''}
+                      </option>
+                    );
+                  })}
+                </Select>
+              </div>
+
+              <div>
+                <FieldLabel>Team Members (Folded under Team Head in Payroll)</FieldLabel>
+                <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 max-h-52 overflow-y-auto bg-white">
+                  {allStaffEmployees
+                    .filter((emp) => emp.id !== teamForm.head_employee_id)
+                    .map((emp) => {
+                      const otherTeam = takenByOtherTeamMap.get(emp.id);
+                      const checked = teamForm.member_ids.includes(emp.id);
+                      return (
+                        <label
+                          key={emp.id}
+                          className={`flex items-center justify-between gap-2 px-3 py-2.5 text-xs ${
+                            otherTeam
+                              ? 'opacity-50 cursor-not-allowed bg-slate-50'
+                              : 'cursor-pointer hover:bg-slate-50'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <input
+                              type="checkbox"
+                              disabled={Boolean(otherTeam)}
+                              checked={checked}
+                              onChange={(e) => {
+                                const isChecked = e.target.checked;
+                                setTeamForm((prev) => ({
+                                  ...prev,
+                                  member_ids: isChecked
+                                    ? [...prev.member_ids, emp.id]
+                                    : prev.member_ids.filter((id) => id !== emp.id),
+                                }));
+                              }}
+                            />
+                            <span className="font-medium text-slate-900 truncate">{emp.name}</span>
+                            <span className="text-slate-500 truncate">{emp.work_type}</span>
+                          </span>
+                          {otherTeam && (
+                            <span className="text-[11px] text-slate-500 shrink-0">In {otherTeam}</span>
+                          )}
+                        </label>
+                      );
+                    })}
+                  {allStaffEmployees.filter((emp) => emp.id !== teamForm.head_employee_id).length === 0 && (
+                    <p className="p-3 text-xs text-slate-500">
+                      Add more employees in Attendance → Employees to assign teammates under this Team Head.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {teamForm.head_employee_id && (
+                <div className="rounded-lg bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-xs text-slate-700">
+                  <strong>How this works:</strong> Only{' '}
+                  <strong>
+                    {allStaffEmployees.find((e) => e.id === teamForm.head_employee_id)?.name || 'the Team Head'}
+                  </strong>{' '}
+                  will show up in Payroll to record work and payments for the whole team (
+                  {1 + teamForm.member_ids.length} member{1 + teamForm.member_ids.length === 1 ? '' : 's'}). Everyone still
+                  stays individually visible in Daily Attendance.
+                </div>
+              )}
+
+              <div>
+                <FieldLabel>Notes (Optional)</FieldLabel>
+                <Input
+                  value={teamForm.notes}
+                  onChange={(e) => setTeamForm({ ...teamForm, notes: e.target.value })}
+                  placeholder="e.g., Team head distributes weekly payment among teammates"
+                />
+              </div>
+            </>
+          )}
+
+          <div className="flex items-center justify-between gap-2 pt-2">
+            <div>
+              {editingTeamId && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() =>
+                    setPendingDelete({
+                      kind: 'team',
+                      id: editingTeamId,
+                      label: teamForm.name || 'this team',
+                    })
+                  }
+                  className="text-red-600 hover:bg-red-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Dissolve Team
+                </Button>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => {
+                  setShowTeamModal(false);
+                  setEditingTeamId('');
+                }}
+              >
+                Cancel
+              </Button>
+              {allStaffEmployees.length > 0 && (
+                <Button type="submit" disabled={submitting}>
+                  {submitting ? 'Saving...' : editingTeamId ? 'Save Team' : 'Create Team'}
+                </Button>
+              )}
+            </div>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Add Piecework / Fitting Worker Modal (or Edit Payroll Rate for Regular Employee / Team Head) */}
       <Modal
         open={showWorkerModal}
         onClose={() => {
           setShowWorkerModal(false);
           setEditingWorkerId('');
         }}
-        title={editingWorkerId ? 'Edit Worker / Team Head' : 'Add Team Head / Worker'}
-        subtitle="Add a contractor team leader or staff member to track their site work and payouts."
+        title={
+          editingWorkerId
+            ? editingWorkerCategory !== 'PIECEWORK'
+              ? 'Update Default Payroll Rate'
+              : 'Edit Piecework / Fitting Worker'
+            : 'Add Piecework / Fitting Worker'
+        }
+        subtitle={
+          editingWorkerId && editingWorkerCategory !== 'PIECEWORK'
+            ? 'Employee name, phone, and role are synced from Attendance → Employees. Set their default payroll calculation rate here.'
+            : 'For fitting workers or fitting team heads paid by Sq.Ft. or lumpsum. They appear only in Payroll and will not be added to Daily Attendance.'
+        }
         maxWidth="max-w-lg"
       >
         <form onSubmit={handleSaveWorker} className="space-y-3.5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <FieldLabel required>Name</FieldLabel>
-              <Input
-                value={workerForm.name}
-                onChange={(e) => setWorkerForm({ ...workerForm, name: e.target.value })}
-                placeholder="e.g., Imran (Fabrication Head)"
-                required
-              />
-            </div>
-            <div>
-              <FieldLabel>Mobile</FieldLabel>
-              <Input
-                value={workerForm.mobile}
-                onChange={(e) => setWorkerForm({ ...workerForm, mobile: e.target.value })}
-                placeholder="10-digit mobile"
-              />
-            </div>
-          </div>
+          {editingWorkerId && editingWorkerCategory !== 'PIECEWORK' ? (
+            <>
+              <div className="rounded-lg bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-xs">
+                <p className="font-semibold text-slate-900">{workerForm.name}</p>
+                <p className="text-slate-500 mt-0.5">
+                  {[workerForm.work_type, workerForm.mobile].filter(Boolean).join(' · ') || 'Regular Employee'}
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <FieldLabel>Usual Pay Basis</FieldLabel>
+                  <Select
+                    value={workerForm.payment_type}
+                    onChange={(e) =>
+                      setWorkerForm({
+                        ...workerForm,
+                        payment_type: e.target.value as 'Piecework' | 'Daily Wages' | 'Fixed Salary',
+                      })
+                    }
+                  >
+                    <option value="Daily Wages">Daily Wage</option>
+                    <option value="Piecework">Sq.Ft. / Piecework</option>
+                    <option value="Fixed Salary">Lumpsum / Fixed</option>
+                  </Select>
+                </div>
+                <div>
+                  <FieldLabel>Default Rate (₹)</FieldLabel>
+                  <Input
+                    type="number"
+                    step="0.5"
+                    min="0"
+                    placeholder="e.g., 800 per day"
+                    value={workerForm.assigned_rate}
+                    onChange={(e) => setWorkerForm({ ...workerForm, assigned_rate: e.target.value })}
+                  />
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <FieldLabel required>Worker / Fitting Head Name</FieldLabel>
+                  <Input
+                    value={workerForm.name}
+                    onChange={(e) => setWorkerForm({ ...workerForm, name: e.target.value })}
+                    placeholder="e.g., Imran (Fitting Head)"
+                    required
+                  />
+                </div>
+                <div>
+                  <FieldLabel>Mobile</FieldLabel>
+                  <Input
+                    value={workerForm.mobile}
+                    onChange={(e) => setWorkerForm({ ...workerForm, mobile: e.target.value })}
+                    placeholder="10-digit mobile"
+                  />
+                </div>
+              </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <FieldLabel>Role / Team</FieldLabel>
-              <Input
-                value={workerForm.work_type}
-                onChange={(e) => setWorkerForm({ ...workerForm, work_type: e.target.value })}
-                placeholder="Team Head / Fitter"
-              />
-            </div>
-            <div>
-              <FieldLabel>Usual Pay Basis</FieldLabel>
-              <Select
-                value={workerForm.payment_type}
-                onChange={(e) =>
-                  setWorkerForm({
-                    ...workerForm,
-                    payment_type: e.target.value as 'Piecework' | 'Daily Wages' | 'Fixed Salary',
-                  })
-                }
-              >
-                <option value="Piecework">Sq.Ft. / Contract</option>
-                <option value="Daily Wages">Daily Wage</option>
-                <option value="Fixed Salary">Lumpsum / Fixed</option>
-              </Select>
-            </div>
-            <div>
-              <FieldLabel>Default Rate (₹)</FieldLabel>
-              <Input
-                type="number"
-                step="0.5"
-                min="0"
-                placeholder="Optional"
-                value={workerForm.assigned_rate}
-                onChange={(e) => setWorkerForm({ ...workerForm, assigned_rate: e.target.value })}
-              />
-            </div>
-          </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <FieldLabel>Work / Specialty</FieldLabel>
+                  <Input
+                    value={workerForm.work_type}
+                    onChange={(e) => setWorkerForm({ ...workerForm, work_type: e.target.value })}
+                    placeholder="Fitting / Piecework, Window Fitter..."
+                  />
+                </div>
+                <div>
+                  <FieldLabel>Default Rate per Sq.Ft. (₹, Optional)</FieldLabel>
+                  <Input
+                    type="number"
+                    step="0.5"
+                    min="0"
+                    placeholder="e.g., 35"
+                    value={workerForm.assigned_rate}
+                    onChange={(e) => setWorkerForm({ ...workerForm, assigned_rate: e.target.value })}
+                  />
+                </div>
+              </div>
 
-          {!editingWorkerId && (
-            <div>
-              <FieldLabel>Brought Forward Balance (₹, Optional)</FieldLabel>
-              <Input
-                type="number"
-                step="0.01"
-                min="0"
-                placeholder="Existing amount owed from your physical book (e.g., 59240)"
-                value={workerForm.opening_balance}
-                onChange={(e) => setWorkerForm({ ...workerForm, opening_balance: e.target.value })}
-              />
-            </div>
+              {!editingWorkerId && (
+                <div>
+                  <FieldLabel>Brought Forward Balance (₹, Optional)</FieldLabel>
+                  <Input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    placeholder="Existing amount owed from your physical book (e.g., 59240)"
+                    value={workerForm.opening_balance}
+                    onChange={(e) => setWorkerForm({ ...workerForm, opening_balance: e.target.value })}
+                  />
+                </div>
+              )}
+
+              <div>
+                <FieldLabel>Notes (Optional)</FieldLabel>
+                <Input
+                  value={workerForm.notes}
+                  onChange={(e) => setWorkerForm({ ...workerForm, notes: e.target.value })}
+                  placeholder="e.g., Handles 3-member fitting team"
+                />
+              </div>
+            </>
           )}
-
-          <div>
-            <FieldLabel>Notes (Optional)</FieldLabel>
-            <Input
-              value={workerForm.notes}
-              onChange={(e) => setWorkerForm({ ...workerForm, notes: e.target.value })}
-              placeholder="e.g., Handles 4-member aluminium fitting team"
-            />
-          </div>
 
           <div className="flex justify-end gap-2 pt-2">
             <Button
@@ -1100,7 +1648,11 @@ export function PayrollModule({
               Cancel
             </Button>
             <Button type="submit" disabled={submitting}>
-              {submitting ? 'Saving...' : editingWorkerId ? 'Save Changes' : 'Add to Payroll'}
+              {submitting
+                ? 'Saving...'
+                : editingWorkerId
+                ? 'Save Changes'
+                : 'Add Piecework Worker'}
             </Button>
           </div>
         </form>
@@ -1120,12 +1672,14 @@ export function PayrollModule({
         <form onSubmit={handleSaveWork} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <FieldLabel required>Team Head / Worker</FieldLabel>
+              <FieldLabel required>Team Head / Employee / Worker</FieldLabel>
               <Select
                 value={workForm.employee_id}
                 onChange={(e) => {
                   const nextId = e.target.value;
                   const emp = workers.find((w) => w.id === nextId);
+                  setAttSummaryNote('');
+                  setAttTeamDaysOption(null);
                   setWorkForm((prev) => ({
                     ...prev,
                     employee_id: nextId,
@@ -1137,12 +1691,34 @@ export function PayrollModule({
                 }}
                 required
               >
-                <option value="">-- Select Worker --</option>
-                {workers.map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.name} ({w.work_type || 'Staff'})
-                  </option>
-                ))}
+                <option value="">-- Select Team Head, Employee, or Worker --</option>
+                {teamWorkers.length > 0 && (
+                  <optgroup label="Team Heads (Paid for Whole Team)">
+                    {teamWorkers.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name} — {w.team_name || 'Team'} ({w.team_size || 1} members)
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {staffWorkers.length > 0 && (
+                  <optgroup label="Individual Employees (From Employees List)">
+                    {staffWorkers.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name} ({w.work_type || 'Employee'})
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {pieceworkWorkers.length > 0 && (
+                  <optgroup label="Piecework / Fitting Workers">
+                    {pieceworkWorkers.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name} ({w.work_type || 'Fitting / Piecework'})
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
               </Select>
             </div>
             <div>
@@ -1310,35 +1886,52 @@ export function PayrollModule({
           {/* MODE 2: BY DAY */}
           {workMode === 'DAY' && (
             <div className="space-y-3 pt-2 border-t border-slate-200">
-              <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 space-y-2">
-                <p className="text-xs font-medium text-slate-700">Optional: Pull days from Attendance register</p>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Input
-                    type="date"
-                    value={attFrom}
-                    onChange={(e) => setAttFrom(e.target.value)}
-                    className="w-36"
-                  />
-                  <span className="text-xs text-slate-500">to</span>
-                  <Input
-                    type="date"
-                    value={attTo}
-                    onChange={(e) => setAttTo(e.target.value)}
-                    className="w-36"
-                  />
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    onClick={handlePullAttendanceDays}
-                    disabled={pullingAtt}
-                  >
-                    <CalendarCheck className="w-3.5 h-3.5" />
-                    {pullingAtt ? 'Checking...' : 'Pull from Attendance'}
-                  </Button>
+              {workTargetWorker?.worker_category !== 'PIECEWORK' && (
+                <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 space-y-2">
+                  <p className="text-xs font-medium text-slate-700">Optional: Pull days from Attendance register</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Input
+                      type="date"
+                      value={attFrom}
+                      onChange={(e) => setAttFrom(e.target.value)}
+                      className="w-36"
+                    />
+                    <span className="text-xs text-slate-500">to</span>
+                    <Input
+                      type="date"
+                      value={attTo}
+                      onChange={(e) => setAttTo(e.target.value)}
+                      className="w-36"
+                    />
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={handlePullAttendanceDays}
+                      disabled={pullingAtt}
+                    >
+                      <CalendarCheck className="w-3.5 h-3.5" />
+                      {pullingAtt ? 'Checking...' : 'Pull from Attendance'}
+                    </Button>
+                  </div>
+                  {attSummaryNote && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-xs text-emerald-700 font-medium">{attSummaryNote}</p>
+                      {attTeamDaysOption && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setWorkForm((prev) => ({ ...prev, days: String(attTeamDaysOption.days) }))
+                          }
+                          className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer"
+                        >
+                          Use {attTeamDaysOption.days} team days
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
-                {attSummaryNote && <p className="text-xs text-emerald-700 font-medium">{attSummaryNote}</p>}
-              </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
@@ -1494,25 +2087,47 @@ export function PayrollModule({
           setShowPayModal(false);
           setEditingPayId('');
         }}
-        title={editingPayId ? 'Edit Worker Payment' : 'Record Payment to Team Head / Worker'}
+        title={editingPayId ? 'Edit Payment' : 'Record Payment'}
         subtitle="Deducts from the worker's running balance and logs automatically in Operating Expenses."
         maxWidth="max-w-md"
       >
         <form onSubmit={handleSavePayout} className="space-y-3.5">
           <div>
-            <FieldLabel required>Team Head / Worker</FieldLabel>
+            <FieldLabel required>Team Head / Employee / Worker</FieldLabel>
             <Select
               value={payForm.employee_id}
               onChange={(e) => setPayForm({ ...payForm, employee_id: e.target.value })}
               disabled={Boolean(editingPayId)}
               required
             >
-              <option value="">-- Select Worker --</option>
-              {workers.map((w) => (
-                <option key={w.id} value={w.id}>
-                  {w.name}
-                </option>
-              ))}
+              <option value="">-- Select Team Head, Employee, or Worker --</option>
+              {teamWorkers.length > 0 && (
+                <optgroup label="Team Heads (Paid for Whole Team)">
+                  {teamWorkers.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name} — {w.team_name || 'Team'} ({w.team_size || 1} members)
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {staffWorkers.length > 0 && (
+                <optgroup label="Individual Employees">
+                  {staffWorkers.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {pieceworkWorkers.length > 0 && (
+                <optgroup label="Piecework / Fitting Workers">
+                  {pieceworkWorkers.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </Select>
             {payTargetWorker && !editingPayId && (
               <p className="text-xs text-slate-500 mt-1">
@@ -1591,13 +2206,25 @@ export function PayrollModule({
 
       <ConfirmDialog
         open={Boolean(pendingDelete)}
-        title={pendingDelete?.kind === 'work' ? 'Remove Work Entry' : 'Remove Payment'}
+        title={
+          pendingDelete?.kind === 'work'
+            ? 'Remove Work Entry'
+            : pendingDelete?.kind === 'payout'
+            ? 'Remove Payment'
+            : pendingDelete?.kind === 'team'
+            ? 'Dissolve Team'
+            : 'Remove Piecework Worker'
+        }
         message={
           pendingDelete?.kind === 'work'
             ? `Remove "${pendingDelete.label}"? The worker's running balance will update immediately.`
-            : `Remove payment "${pendingDelete?.label || ''}"? Both this payroll entry and its linked Operating Expense will be removed.`
+            : pendingDelete?.kind === 'payout'
+            ? `Remove payment "${pendingDelete?.label || ''}"? Both this payroll entry and its linked Operating Expense will be removed.`
+            : pendingDelete?.kind === 'team'
+            ? `Dissolve "${pendingDelete?.label || ''}"? No employees or ledger entries will be deleted—members will simply appear individually in Payroll again.`
+            : `Remove "${pendingDelete?.label || ''}" from Piecework / Fitting workers?`
         }
-        confirmLabel="Remove"
+        confirmLabel={pendingDelete?.kind === 'team' ? 'Dissolve Team' : 'Remove'}
         danger
         loading={submitting}
         onCancel={() => setPendingDelete(null)}

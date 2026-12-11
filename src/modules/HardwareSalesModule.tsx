@@ -12,6 +12,9 @@ import {
   Share2,
   Copy,
   Check,
+  GripVertical,
+  ArrowUp,
+  ArrowDown,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { buildHardwareInvoicePdfFile, downloadHardwareInvoicePdf } from '../lib/pdf';
@@ -69,7 +72,21 @@ interface CartLine {
 
 type SaleRecord = Record<string, unknown> & { items?: Array<Record<string, string>> };
 
-const QUICK_UNITS = ['Pieces', 'Sq.Ft', 'Roll', 'Meter', 'Pair', 'Kg', 'Sets', 'Running Feet', 'Boxes'];
+const QUICK_UNITS = [
+  'Pieces',
+  'Sq.Ft',
+  'Length',
+  'Meter',
+  'Pair',
+  'Roll',
+  'Kg',
+  'Sets',
+  'Running Feet',
+  'Feet',
+  'Boxes',
+  'Loose',
+  'Service',
+];
 
 export function HardwareSalesModule({ user, settings, onSettingsUpdated, onNotify }: HardwareSalesModuleProps) {
   const [tab, setTab] = useState<'billing' | 'history'>('billing');
@@ -78,15 +95,22 @@ export function HardwareSalesModule({ user, settings, onSettingsUpdated, onNotif
   const [sales, setSales] = useState<SaleRecord[]>([]);
   const [initialLoading, setInitialLoading] = useState(true);
 
-  // Direct add-product form state
+  // Direct add-product form state (By Unit | Loose Material | Fixing / Service Work)
+  const [entryMode, setEntryMode] = useState<'unit' | 'loose' | 'fixing'>('unit');
   const [quickName, setQuickName] = useState('');
   const [quickUnit, setQuickUnit] = useState('Pieces');
   const [quickQty, setQuickQty] = useState('1');
   const [quickRate, setQuickRate] = useState('');
+  const [looseDesc, setLooseDesc] = useState('');
+  const [loosePrice, setLoosePrice] = useState('');
+  const [fixingDesc, setFixingDesc] = useState('');
+  const [fixingCharge, setFixingCharge] = useState('');
   const [rateSearch, setRateSearch] = useState('');
 
   // Billing form state
   const [cart, setCart] = useState<CartLine[]>([]);
+  const [dragCartIdx, setDragCartIdx] = useState<number | null>(null);
+  const [dragOverCartIdx, setDragOverCartIdx] = useState<number | null>(null);
   const [docType, setDocType] = useState<'Cash Bill' | 'GST Tax Invoice'>('Cash Bill');
   const [gstType, setGstType] = useState<'CGST_SGST' | 'IGST' | 'NONE'>('CGST_SGST');
   const [customerId, setCustomerId] = useState('');
@@ -269,6 +293,64 @@ export function HardwareSalesModule({ user, settings, onSettingsUpdated, onNotif
     setQuickRate('');
   };
 
+  const handleAddLooseItem = (e: React.FormEvent) => {
+    e.preventDefault();
+    const desc = looseDesc.trim();
+    const price = Number(loosePrice);
+    if (!desc) {
+      onNotify('Enter a description for the loose / custom material.', 'error');
+      return;
+    }
+    if (!Number.isFinite(price) || price <= 0) {
+      onNotify('Enter a selling price greater than 0.', 'error');
+      return;
+    }
+    setCart((prev) => [
+      ...prev,
+      {
+        line_key: `loose_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        inventory_id: '',
+        item_code: '',
+        item_name: desc,
+        unit: 'Loose',
+        applied_rate: price,
+        gst_rate: settings.defaultGstRate || 18,
+        qty: 1,
+      },
+    ]);
+    setLooseDesc('');
+    setLoosePrice('');
+  };
+
+  const handleAddFixingWork = (e: React.FormEvent) => {
+    e.preventDefault();
+    const desc = fixingDesc.trim();
+    const charge = Number(fixingCharge);
+    if (!desc) {
+      onNotify('Enter a description of the fixing or repair work.', 'error');
+      return;
+    }
+    if (!Number.isFinite(charge) || charge <= 0) {
+      onNotify('Enter a service charge greater than 0.', 'error');
+      return;
+    }
+    setCart((prev) => [
+      ...prev,
+      {
+        line_key: `fixing_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        inventory_id: '',
+        item_code: '',
+        item_name: desc,
+        unit: 'Service',
+        applied_rate: charge,
+        gst_rate: settings.defaultGstRate || 18,
+        qty: 1,
+      },
+    ]);
+    setFixingDesc('');
+    setFixingCharge('');
+  };
+
   const addSavedRateToCart = (item: SavedRateOption) => {
     const existingIdx = cart.findIndex(
       (c) =>
@@ -294,6 +376,17 @@ export function HardwareSalesModule({ user, settings, onSettingsUpdated, onNotif
         qty: 1,
       },
     ]);
+  };
+
+  const moveCartLine = (fromIdx: number, toIdx: number) => {
+    if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0) return;
+    setCart((prev) => {
+      if (fromIdx >= prev.length || toIdx >= prev.length) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      return next;
+    });
   };
 
   const totals = useMemo(() => {
@@ -743,60 +836,167 @@ export function HardwareSalesModule({ user, settings, onSettingsUpdated, onNotif
           {/* Left 2 Columns: Direct Product Entry, Saved Rate Quick-Pick & Bill Line Items */}
           <div className="lg:col-span-2 space-y-5">
             <Panel
-              title="1. Add Products to Bill"
-              subtitle="Enter any product directly with its quantity and rate, or tap a saved rate below."
+              title="1. Add Products or Fixing Work"
+              subtitle="Bill items by unit, loose material at your own price, or small fixing / repair work on the same bill."
+              action={
+                <div className="inline-flex flex-wrap p-0.5 bg-slate-200/70 rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => setEntryMode('unit')}
+                    className={`px-3 py-1 text-xs font-medium rounded-md cursor-pointer transition-colors ${
+                      entryMode === 'unit'
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    By Unit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEntryMode('loose')}
+                    className={`px-3 py-1 text-xs font-medium rounded-md cursor-pointer transition-colors ${
+                      entryMode === 'loose'
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Loose Material
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEntryMode('fixing')}
+                    className={`px-3 py-1 text-xs font-medium rounded-md cursor-pointer transition-colors ${
+                      entryMode === 'fixing'
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Fixing Work
+                  </button>
+                </div>
+              }
             >
-              <form onSubmit={handleAddDirectProduct} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-                <div className="sm:col-span-5">
-                  <FieldLabel required>Product / Material Name</FieldLabel>
-                  <Input
-                    value={quickName}
-                    onChange={(e) => setQuickName(e.target.value)}
-                    placeholder="e.g., SS Handle, Toughened Glass, Silicone"
-                  />
-                </div>
-                <div className="grid grid-cols-3 sm:col-span-5 gap-2">
-                  <div>
-                    <FieldLabel>Unit</FieldLabel>
-                    <Select value={quickUnit} onChange={(e) => setQuickUnit(e.target.value)}>
-                      {QUICK_UNITS.map((u) => (
-                        <option key={u} value={u}>
-                          {u}
-                        </option>
-                      ))}
-                    </Select>
-                  </div>
-                  <div>
-                    <FieldLabel required>Qty</FieldLabel>
+              {entryMode === 'unit' ? (
+                <form onSubmit={handleAddDirectProduct} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                  <div className="sm:col-span-5">
+                    <FieldLabel required>Product / Material Name</FieldLabel>
                     <Input
-                      type="number"
-                      step="any"
-                      min="0.01"
-                      value={quickQty}
-                      onChange={(e) => setQuickQty(e.target.value)}
-                      className="font-num"
+                      value={quickName}
+                      onChange={(e) => setQuickName(e.target.value)}
+                      placeholder="e.g., SS Handle, Toughened Glass, Silicone"
                     />
                   </div>
-                  <div>
-                    <FieldLabel required>Rate (₹)</FieldLabel>
-                    <Input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      value={quickRate}
-                      onChange={(e) => setQuickRate(e.target.value)}
-                      placeholder="0"
-                      className="font-num"
-                    />
+                  <div className="grid grid-cols-3 sm:col-span-5 gap-2">
+                    <div>
+                      <FieldLabel>Unit</FieldLabel>
+                      <Select value={quickUnit} onChange={(e) => setQuickUnit(e.target.value)}>
+                        {QUICK_UNITS.map((u) => (
+                          <option key={u} value={u}>
+                            {u}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                    <div>
+                      <FieldLabel required>Qty</FieldLabel>
+                      <Input
+                        type="number"
+                        step="any"
+                        min="0.01"
+                        value={quickQty}
+                        onChange={(e) => setQuickQty(e.target.value)}
+                        className="font-num"
+                      />
+                    </div>
+                    <div>
+                      <FieldLabel required>Rate (₹)</FieldLabel>
+                      <Input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={quickRate}
+                        onChange={(e) => setQuickRate(e.target.value)}
+                        placeholder="0"
+                        className="font-num"
+                      />
+                    </div>
                   </div>
-                </div>
-                <div className="sm:col-span-2">
-                  <Button type="submit" className="w-full">
-                    <Plus className="w-3.5 h-3.5" />
-                    Add
-                  </Button>
-                </div>
-              </form>
+                  <div className="sm:col-span-2">
+                    <Button type="submit" className="w-full">
+                      <Plus className="w-3.5 h-3.5" />
+                      Add
+                    </Button>
+                  </div>
+                </form>
+              ) : entryMode === 'loose' ? (
+                <form onSubmit={handleAddLooseItem} className="space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                    <div className="sm:col-span-7">
+                      <FieldLabel required>Material / Loose Item Description</FieldLabel>
+                      <Input
+                        value={looseDesc}
+                        onChange={(e) => setLooseDesc(e.target.value)}
+                        placeholder="e.g., Loose aluminium cut piece, misc screws & rubber gasket"
+                      />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <FieldLabel required>Your Price (₹)</FieldLabel>
+                      <Input
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        value={loosePrice}
+                        onChange={(e) => setLoosePrice(e.target.value)}
+                        placeholder="e.g., 350"
+                        className="font-num"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <Button type="submit" className="w-full">
+                        <Plus className="w-3.5 h-3.5" />
+                        Add
+                      </Button>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    For cut pieces, leftover sections, or loose items sold at a flat custom price without meter, length, or pair units.
+                  </p>
+                </form>
+              ) : (
+                <form onSubmit={handleAddFixingWork} className="space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                    <div className="sm:col-span-7">
+                      <FieldLabel required>Fixing / Repair Work Description</FieldLabel>
+                      <Input
+                        value={fixingDesc}
+                        onChange={(e) => setFixingDesc(e.target.value)}
+                        placeholder="e.g., Sliding window roller change, lock fixing, door alignment"
+                      />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <FieldLabel required>Fixing Charge (₹)</FieldLabel>
+                      <Input
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        value={fixingCharge}
+                        onChange={(e) => setFixingCharge(e.target.value)}
+                        placeholder="e.g., 500"
+                        className="font-num"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <Button type="submit" className="w-full">
+                        <Plus className="w-3.5 h-3.5" />
+                        Add
+                      </Button>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    For small site/shop fixing, roller or lock replacement, silicone resealing, and repair charges—prints cleanly as Service on the bill.
+                  </p>
+                </form>
+              )}
 
               {savedRates.length > 0 && (
                 <div className="mt-4 pt-4 border-t border-slate-100">
@@ -844,7 +1044,10 @@ export function HardwareSalesModule({ user, settings, onSettingsUpdated, onNotif
               )}
             </Panel>
 
-            <Panel title={`2. Bill Line Items (${cart.length})`}>
+            <Panel
+              title={`2. Bill Line Items (${cart.length})`}
+              subtitle={cart.length > 1 ? 'Drag rows up or down (or use the arrows) to change item order on the bill.' : undefined}
+            >
               {cart.length === 0 ? (
                 <p className="text-xs text-slate-500 py-6 text-center">
                   Add a product above or tap a saved rate to build your bill.
@@ -854,6 +1057,7 @@ export function HardwareSalesModule({ user, settings, onSettingsUpdated, onNotif
                   <table className="w-full text-left text-xs border-collapse">
                     <thead className="bg-slate-50 border-b border-slate-200">
                       <tr>
+                        <th className="px-1.5 py-2 w-14 text-center font-semibold text-slate-500">#</th>
                         <th className="px-2.5 py-2 font-semibold text-slate-600">Product</th>
                         <th className="px-2 py-2 font-semibold text-slate-600 w-24">Unit</th>
                         <th className="px-2 py-2 font-semibold text-slate-600 w-20">Qty</th>
@@ -866,8 +1070,86 @@ export function HardwareSalesModule({ user, settings, onSettingsUpdated, onNotif
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {cart.map((line, idx) => (
-                        <tr key={line.line_key}>
+                      {cart.map((line, idx) => {
+                        const isDragging = dragCartIdx === idx;
+                        const isDropTarget = dragCartIdx !== null && dragOverCartIdx === idx && dragCartIdx !== idx;
+                        const dropBorderClass = isDropTarget
+                          ? dragCartIdx! < idx
+                            ? 'border-b-2 border-b-[#15803D] bg-emerald-50/40'
+                            : 'border-t-2 border-t-[#15803D] bg-emerald-50/40'
+                          : '';
+                        return (
+                        <tr
+                          key={line.line_key}
+                          onMouseDown={(e) => {
+                            if (!(e.target as HTMLElement).closest('input, select, textarea, button, option')) {
+                              e.currentTarget.draggable = true;
+                            }
+                          }}
+                          onMouseUp={(e) => {
+                            e.currentTarget.draggable = false;
+                          }}
+                          onDragStart={(e) => {
+                            setDragCartIdx(idx);
+                            setDragOverCartIdx(idx);
+                            e.dataTransfer.effectAllowed = 'move';
+                            e.dataTransfer.setData('text/plain', String(idx));
+                          }}
+                          onDragOver={(e) => {
+                            if (dragCartIdx === null) return;
+                            e.preventDefault();
+                            e.dataTransfer.dropEffect = 'move';
+                            if (dragOverCartIdx !== idx) {
+                              setDragOverCartIdx(idx);
+                            }
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            if (dragCartIdx !== null && dragCartIdx !== idx) {
+                              moveCartLine(dragCartIdx, idx);
+                            }
+                            setDragCartIdx(null);
+                            setDragOverCartIdx(null);
+                          }}
+                          onDragEnd={(e) => {
+                            e.currentTarget.draggable = false;
+                            setDragCartIdx(null);
+                            setDragOverCartIdx(null);
+                          }}
+                          className={`bg-white transition-colors ${isDragging ? 'opacity-45 bg-slate-50' : ''} ${dropBorderClass}`}
+                        >
+                          <td className="px-1.5 py-2 align-middle">
+                            <div className="flex items-center justify-center gap-0.5">
+                              <span
+                                title="Drag to reorder"
+                                className="text-slate-400 hover:text-slate-600 cursor-grab active:cursor-grabbing select-none p-0.5"
+                              >
+                                <GripVertical className="w-3.5 h-3.5" />
+                              </span>
+                              <div className="flex flex-col">
+                                <button
+                                  type="button"
+                                  disabled={idx === 0}
+                                  onClick={() => moveCartLine(idx, idx - 1)}
+                                  title="Move item up"
+                                  aria-label={`Move ${line.item_name} up`}
+                                  className="p-0.5 text-slate-400 hover:text-slate-800 disabled:opacity-20 disabled:cursor-not-allowed cursor-pointer leading-none"
+                                >
+                                  <ArrowUp className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={idx === cart.length - 1}
+                                  onClick={() => moveCartLine(idx, idx + 1)}
+                                  title="Move item down"
+                                  aria-label={`Move ${line.item_name} down`}
+                                  className="p-0.5 text-slate-400 hover:text-slate-800 disabled:opacity-20 disabled:cursor-not-allowed cursor-pointer leading-none"
+                                >
+                                  <ArrowDown className="w-3 h-3" />
+                                </button>
+                              </div>
+                            </div>
+                          </td>
                           <td className="px-2.5 py-2 min-w-[150px]">
                             <Input
                               value={line.item_name}
@@ -882,11 +1164,20 @@ export function HardwareSalesModule({ user, settings, onSettingsUpdated, onNotif
                           <td className="px-2 py-2">
                             <Select
                               value={QUICK_UNITS.includes(line.unit) ? line.unit : 'Pieces'}
-                              onChange={(e) =>
+                              onChange={(e) => {
+                                const nextUnit = e.target.value;
                                 setCart((prev) =>
-                                  prev.map((c, i) => (i === idx ? { ...c, unit: e.target.value } : c))
-                                )
-                              }
+                                  prev.map((c, i) =>
+                                    i === idx
+                                      ? {
+                                          ...c,
+                                          unit: nextUnit,
+                                          qty: nextUnit === 'Loose' || nextUnit === 'Service' ? 1 : c.qty,
+                                        }
+                                      : c
+                                  )
+                                );
+                              }}
                               className="min-h-[32px] py-1 px-1.5 text-xs"
                             >
                               {QUICK_UNITS.map((u) => (
@@ -897,17 +1188,21 @@ export function HardwareSalesModule({ user, settings, onSettingsUpdated, onNotif
                             </Select>
                           </td>
                           <td className="px-2 py-2">
-                            <Input
-                              type="number"
-                              min="0.01"
-                              step="any"
-                              value={line.qty}
-                              onChange={(e) => {
-                                const q = Math.max(0.01, Number(e.target.value) || 0);
-                                setCart((prev) => prev.map((c, i) => (i === idx ? { ...c, qty: q } : c)));
-                              }}
-                              className="min-h-[32px] py-1 px-2 text-xs font-num"
-                            />
+                            {line.unit === 'Loose' || line.unit === 'Service' ? (
+                              <span className="block text-center text-xs text-slate-400 font-medium">—</span>
+                            ) : (
+                              <Input
+                                type="number"
+                                min="0.01"
+                                step="any"
+                                value={line.qty}
+                                onChange={(e) => {
+                                  const q = Math.max(0.01, Number(e.target.value) || 0);
+                                  setCart((prev) => prev.map((c, i) => (i === idx ? { ...c, qty: q } : c)));
+                                }}
+                                className="min-h-[32px] py-1 px-2 text-xs font-num"
+                              />
+                            )}
                           </td>
                           <td className="px-2 py-2">
                             <Input
@@ -951,7 +1246,8 @@ export function HardwareSalesModule({ user, settings, onSettingsUpdated, onNotif
                             </button>
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

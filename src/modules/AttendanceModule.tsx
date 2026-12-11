@@ -410,7 +410,7 @@ export function AttendanceModule({
             }`}
           >
             <Users className="w-3.5 h-3.5" />
-            Staff ({employees.length})
+            Employees ({employees.length})
           </button>
         </div>
 
@@ -731,8 +731,8 @@ export function AttendanceModule({
       {/* TAB 3: STAFF LIST */}
       {tab === 'staff' && (
         <Panel
-          title="Staff List"
-          subtitle="Manage employees included in your daily attendance register."
+          title="Employees List"
+          subtitle="Manage regular employees tracked in Daily Attendance and synced to Payroll."
           action={
             <Button size="sm" onClick={openAddStaffModal}>
               <Plus className="w-3.5 h-3.5" />

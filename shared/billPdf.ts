@@ -167,6 +167,14 @@ function formatQtyUnit(qtyRaw: string | undefined, unitRaw: string | undefined):
   if (low === 'meter' || low === 'metre' || low === 'meters' || low === 'mtr') return `${qtyStr} Mtr`;
   if (low === 'roll' || low === 'rolls') return `${qtyStr} ${qtyNum === 1 ? 'Roll' : 'Rolls'}`;
   if (low === 'pair' || low === 'pairs') return `${qtyStr} ${qtyNum === 1 ? 'Pair' : 'Pairs'}`;
+  if (low === 'loose' || low === 'lumpsum' || low === 'custom') {
+    return qtyNum === 1 ? 'Loose' : `${qtyStr} Loose`;
+  }
+  if (low === 'service' || low === 'fixing' || low === 'repair') {
+    return qtyNum === 1 ? 'Service' : `${qtyStr} Service`;
+  }
+  if (low === 'length' || low === 'lengths') return `${qtyStr} ${qtyNum === 1 ? 'Len' : 'Lens'}`;
+  if (low === 'feet' || low === 'foot' || low === 'ft') return `${qtyStr} Ft`;
   if (low === 'kg' || low === 'kgs') return `${qtyStr} Kg`;
   return `${qtyStr} ${u}`;
 }
@@ -332,14 +340,20 @@ export function createCompactHardwareBillDoc(
   const rawItems = Array.isArray(sale.items) ? sale.items : [];
   const rows: CompactRow[] =
     rawItems.length > 0
-      ? rawItems.map((it, idx) => ({
-          sl: String(idx + 1),
-          title: it.item_name || 'Hardware Item',
-          subtitle: isGstInvoice && Number(it.gst_rate || 0) > 0 ? `GST ${it.gst_rate}%` : '',
-          qty: formatQtyUnit(it.qty, it.unit),
-          rate: formatAmountPdf(it.applied_rate || 0),
-          amount: Number(it.line_total || 0),
-        }))
+      ? rawItems.map((it, idx) => {
+          const uLow = String(it.unit || '').trim().toLowerCase();
+          const isFlatLine =
+            (uLow === 'loose' || uLow === 'service' || uLow === 'fixing' || uLow === 'repair') &&
+            Number(it.qty || 0) === 1;
+          return {
+            sl: String(idx + 1),
+            title: it.item_name || 'Hardware Item',
+            subtitle: isGstInvoice && Number(it.gst_rate || 0) > 0 ? `GST ${it.gst_rate}%` : '',
+            qty: formatQtyUnit(it.qty, it.unit),
+            rate: isFlatLine ? '-' : formatAmountPdf(it.applied_rate || 0),
+            amount: Number(it.line_total || 0),
+          };
+        })
       : [
           {
             sl: '1',

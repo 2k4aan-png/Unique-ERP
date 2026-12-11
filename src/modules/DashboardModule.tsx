@@ -1,24 +1,52 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BarChart,
   Bar,
+  Cell,
+  ReferenceLine,
   XAxis,
   YAxis,
   CartesianGrid,
   Tooltip,
 } from 'recharts';
 import {
+  ArrowRight,
   ArrowUpRight,
   FolderKanban,
   RefreshCw,
+  Send,
   ShoppingCart,
   Tag,
   Wallet,
 } from 'lucide-react';
 import { apiRequest, onApiMutation } from '../lib/api';
 import { formatINR, todayISO } from '../../shared/types';
-import { Button, Panel, StatusText } from '../components/ui/Primitives';
+import { Button, Input, Panel, StatusText } from '../components/ui/Primitives';
 import { MinimalLoader } from '../components/ui/MinimalLoader';
+
+export interface DailyWorkItem {
+  id: string;
+  type: 'Measurement' | 'Installation' | 'Fabrication' | 'Piecework' | 'Active Job';
+  title: string;
+  subtitle: string;
+  stage: string;
+  targetTab: string;
+  targetFilter?: string;
+}
+
+export interface PendingProjectItem {
+  id: string;
+  projectRef: string;
+  customerName: string;
+  title: string;
+  area: string;
+  stage: string;
+  daysWaiting: number;
+  balanceDue: number;
+  reason: string;
+  category: string;
+  urgency: 'high' | 'medium' | 'normal';
+}
 
 export interface DashboardData {
   period: string;
@@ -49,12 +77,17 @@ export interface DashboardData {
     otherIncome: number;
     materialPurchaseCosts: number;
     materialConsumedCost: number;
+    materialCostCut: number;
     employeeWages: number;
     operatingExpenses: number;
+    totalCosts: number;
+    supplierPaymentsInPeriod: number;
     supplierOutstanding: number;
+    workerPayables: number;
     customerOutstanding: number;
     estimatedGrossProfit: number;
     estimatedNetProfit: number;
+    netCashFlow: number;
     costDataComplete: boolean;
   };
   operational: {
@@ -68,6 +101,23 @@ export interface DashboardData {
     finalBillsPending: number;
     outstandingPaymentsCount: number;
     stageCounts?: Array<{ id: string; name: string; order: number; count: number }>;
+  };
+  dailyOperations: {
+    todayDate: string;
+    attendanceToday: {
+      totalStaff: number;
+      presentCount: number;
+      halfDayCount: number;
+      absentCount: number;
+      presentNames: string[];
+    };
+    todayHardwareBillsCount: number;
+    todayHardwareSalesTotal: number;
+    todayCollectionsTotal: number;
+    todayExpensesTotal: number;
+    activeWorkToday: DailyWorkItem[];
+    pendingProjects: PendingProjectItem[];
+    totalPendingCount: number;
   };
   inventorySummary: {
     totalProducts: number;
@@ -85,17 +135,46 @@ export interface DashboardData {
     hardwareSales: number;
     collections: number;
     expenses: number;
+    netProfit: number;
   }>;
+}
+
+interface BusinessAdvisorResult {
+  headline: string;
+  healthStatus: 'Strong' | 'Steady' | 'Needs Attention' | 'At Risk';
+  summary: string;
+  quickAnswer?: string;
+  profitLevers: Array<{
+    title: string;
+    category: 'Revenue Growth' | 'Cash Collection' | 'Cost Control' | 'Operations';
+    impact: string;
+    why: string;
+    nextStep: string;
+    targetTab:
+      | 'clients-projects'
+      | 'hardware-sales'
+      | 'suppliers-purchases'
+      | 'payroll'
+      | 'income-expenses'
+      | 'rates';
+  }>;
+  bottlenecks: Array<{
+    projectOrArea: string;
+    issue: string;
+    fix: string;
+  }>;
+  generatedAt: string;
 }
 
 type PeriodKey = 'daily' | 'monthly' | 'yearly' | 'all';
 
-// Client-side memory cache for instant tab switching — automatically cleared on any write/delete
 const dashboardResponseCache = new Map<string, DashboardData>();
+const advisorResponseCache = new Map<string, BusinessAdvisorResult>();
 let dashboardNeedsServerRefresh = false;
 
 onApiMutation(() => {
   dashboardResponseCache.clear();
+  advisorResponseCache.clear();
   dashboardNeedsServerRefresh = true;
 });
 
@@ -120,11 +199,10 @@ function formatPeriodSummary(period: PeriodKey, refDate: string): string {
   return dt.toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
 }
 
-function useContainerWidth(ref: React.RefObject<HTMLDivElement | null>): number {
+function useMeasuredWidth(el: HTMLDivElement | null): number {
   const [width, setWidth] = useState(0);
 
   useEffect(() => {
-    const el = ref.current;
     if (!el) return;
 
     const update = () => {
@@ -133,18 +211,41 @@ function useContainerWidth(ref: React.RefObject<HTMLDivElement | null>): number 
     };
 
     update();
+    const rafId = window.requestAnimationFrame(update);
+
     if (typeof ResizeObserver === 'undefined') {
       window.addEventListener('resize', update);
-      return () => window.removeEventListener('resize', update);
+      return () => {
+        window.cancelAnimationFrame(rafId);
+        window.removeEventListener('resize', update);
+      };
     }
 
     const observer = new ResizeObserver(update);
     observer.observe(el);
-    return () => observer.disconnect();
-  }, [ref]);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
+  }, [el]);
 
   return width;
 }
+
+const TAB_LABELS: Record<string, string> = {
+  'clients-projects': 'Clients & Projects',
+  'hardware-sales': 'Hardware Sales',
+  'suppliers-purchases': 'Suppliers & Purchases',
+  payroll: 'Payroll',
+  'income-expenses': 'Income & Expenses',
+  rates: 'Rates',
+};
+
+const QUICK_QUESTIONS = [
+  'How can we make more profit this month?',
+  'Which customers should we follow up for cash today?',
+  'Why are our projects stuck and how do we finish them faster?',
+];
 
 export function DashboardModule({
   onNavigate,
@@ -158,10 +259,21 @@ export function DashboardModule({
   const [loading, setLoading] = useState(!dashboardResponseCache.has(cacheKey));
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
-  const [chartMode, setChartMode] = useState<'revenue' | 'cashflow'>('revenue');
+  const [chartMode, setChartMode] = useState<'revenue' | 'cashflow' | 'profit'>('revenue');
+  const [pendingFilter, setPendingFilter] = useState<'all' | 'high' | 'payment' | 'work'>('all');
 
-  const chartBoxRef = useRef<HTMLDivElement | null>(null);
-  const chartWidth = useContainerWidth(chartBoxRef);
+  // Stateful callback ref fixes the blank chart bug when container mounts after async data load
+  const [chartEl, setChartEl] = useState<HTMLDivElement | null>(null);
+  const chartWidth = useMeasuredWidth(chartEl);
+
+  // AI Business Advisor state
+  const [advisor, setAdvisor] = useState<BusinessAdvisorResult | null>(
+    () => advisorResponseCache.get(cacheKey) || null
+  );
+  const [advisorLoading, setAdvisorLoading] = useState(false);
+  const [advisorError, setAdvisorError] = useState('');
+  const [questionInput, setQuestionInput] = useState('');
+  const [lastAskedQuestion, setLastAskedQuestion] = useState('');
 
   const loadDashboard = useCallback(
     async (forceRefresh = false) => {
@@ -197,30 +309,99 @@ export function DashboardModule({
     [period, refDate]
   );
 
+  const loadAdvisorInsights = useCallback(
+    async (options?: { question?: string; forceRefresh?: boolean }) => {
+      const q = (options?.question || '').trim();
+      const key = `${period}:${refDate}`;
+      if (!q && !options?.forceRefresh) {
+        const cached = advisorResponseCache.get(key);
+        if (cached) {
+          setAdvisor(cached);
+          setAdvisorError('');
+          return;
+        }
+      }
+      setAdvisorLoading(true);
+      setAdvisorError('');
+      setLastAskedQuestion(q);
+      try {
+        const res = await apiRequest<{ insights: BusinessAdvisorResult }>('/api/dashboard/ai-insights', {
+          method: 'POST',
+          body: {
+            period,
+            date: refDate,
+            question: q || undefined,
+            refresh: Boolean(options?.forceRefresh),
+          },
+        });
+        setAdvisor(res.insights);
+        if (!q) {
+          advisorResponseCache.set(key, res.insights);
+        }
+      } catch (err) {
+        setAdvisorError((err as Error).message || 'Unable to generate AI insights right now.');
+      } finally {
+        setAdvisorLoading(false);
+      }
+    },
+    [period, refDate]
+  );
+
   useEffect(() => {
     loadDashboard(false);
   }, [loadDashboard]);
 
+  useEffect(() => {
+    if (!data) return;
+    const cached = advisorResponseCache.get(cacheKey);
+    if (cached) {
+      setAdvisor(cached);
+      setAdvisorError('');
+      return;
+    }
+    loadAdvisorInsights();
+  }, [cacheKey, Boolean(data)]);
+
   const metrics = useMemo(() => {
     if (!data) return null;
-    const { salesSummary: s, financialSummary: f, operational: op, inventorySummary: inv } = data;
+    const { salesSummary: s, financialSummary: f, operational: op } = data;
+    const totalRevenueWithOther = s.combinedSalesExclGst + (f.otherIncome || 0);
     const totalBilledAndDue = s.totalCustomerCollections + s.outstandingCustomerBalances;
-    const collectionRate = totalBilledAndDue > 0 ? Math.min(100, Math.round((s.totalCustomerCollections / totalBilledAndDue) * 100)) : 0;
-    const grossMarginPct = s.combinedSalesExclGst > 0 ? Math.round((f.estimatedGrossProfit / s.combinedSalesExclGst) * 100) : 0;
-    const netMarginPct = s.combinedSalesExclGst > 0 ? Math.round((f.estimatedNetProfit / s.combinedSalesExclGst) * 100) : 0;
+    const collectionRate =
+      totalBilledAndDue > 0 ? Math.min(100, Math.round((s.totalCustomerCollections / totalBilledAndDue) * 100)) : 0;
+    const grossMarginPct =
+      s.combinedSalesExclGst > 0 ? Math.round((f.estimatedGrossProfit / s.combinedSalesExclGst) * 100) : 0;
+    const netMarginPct =
+      totalRevenueWithOther > 0 ? Math.round((f.estimatedNetProfit / totalRevenueWithOther) * 100) : 0;
     const stageList = op.stageCounts || [];
     const totalPipelineOpen = stageList.reduce((sum, st) => sum + st.count, 0);
-    const healthyStockCount = Math.max(0, inv.totalProducts - inv.lowStockCount - inv.outOfStockCount);
-    const healthyStockPct = inv.totalProducts > 0 ? Math.round((healthyStockCount / inv.totalProducts) * 100) : 100;
+    const hasChartData = (data.monthlySeries || []).some(
+      (m) =>
+        Math.abs(m.windowSales) > 0 ||
+        Math.abs(m.hardwareSales) > 0 ||
+        Math.abs(m.collections) > 0 ||
+        Math.abs(m.expenses) > 0 ||
+        Math.abs(m.netProfit || 0) > 0
+    );
     return {
+      totalRevenueWithOther,
       collectionRate,
       grossMarginPct,
       netMarginPct,
       totalPipelineOpen,
-      healthyStockCount,
-      healthyStockPct,
+      hasChartData,
     };
   }, [data]);
+
+  const filteredPendingProjects = useMemo(() => {
+    const list = data?.dailyOperations?.pendingProjects || [];
+    if (pendingFilter === 'high') return list.filter((p) => p.urgency === 'high');
+    if (pendingFilter === 'payment') return list.filter((p) => p.category === 'Payment' || p.balanceDue > 1);
+    if (pendingFilter === 'work') {
+      return list.filter((p) => ['Measurement', 'Fabrication', 'Installation', 'Material', 'Production'].includes(p.category));
+    }
+    return list;
+  }, [data, pendingFilter]);
 
   if (loading && !data) {
     return <MinimalLoader label="Loading dashboard..." />;
@@ -238,7 +419,7 @@ export function DashboardModule({
   }
 
   if (!data || !metrics) return null;
-  const { salesSummary: s, financialSummary: f, operational: op, inventorySummary: inv } = data;
+  const { salesSummary: s, financialSummary: f, operational: op, inventorySummary: inv, dailyOperations: ops } = data;
 
   const pipelineStages = (op.stageCounts || []).map((st) => ({
     label: st.name,
@@ -247,7 +428,26 @@ export function DashboardModule({
     filter: st.name,
   }));
 
-  const chartHeight = 252;
+  const chartHeight = 260;
+  const effectiveChartWidth = chartWidth > 0 ? chartWidth : 560;
+  const isProfitable = f.estimatedNetProfit >= 0;
+
+  const healthTone =
+    advisor?.healthStatus === 'Strong'
+      ? 'success'
+      : advisor?.healthStatus === 'At Risk'
+      ? 'danger'
+      : advisor?.healthStatus === 'Needs Attention'
+      ? 'warning'
+      : 'neutral';
+
+  const handleAskQuestion = (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = questionInput.trim();
+    if (!q || advisorLoading) return;
+    loadAdvisorInsights({ question: q, forceRefresh: true });
+    setQuestionInput('');
+  };
 
   return (
     <div className="space-y-4 sm:space-y-5">
@@ -259,7 +459,7 @@ export function DashboardModule({
               {formatPeriodSummary(period, refDate)}
             </h3>
             <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5">
-              Window Fabrication &amp; Hardware Counter · Live Google Sheets Ledger
+              Window Fabrication &amp; Hardware Counter · Live Profit, Operations &amp; Advisory
             </p>
           </div>
 
@@ -294,7 +494,10 @@ export function DashboardModule({
             <Button
               variant="secondary"
               size="sm"
-              onClick={() => loadDashboard(true)}
+              onClick={() => {
+                loadDashboard(true);
+                loadAdvisorInsights({ forceRefresh: true });
+              }}
               disabled={refreshing}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
@@ -303,7 +506,6 @@ export function DashboardModule({
           </div>
         </div>
 
-        {/* Direct Workspace Shortcuts */}
         <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center gap-2 overflow-x-auto no-scrollbar">
           <span className="text-[11px] font-medium text-slate-400 shrink-0 pr-1">Quick jump:</span>
           {[
@@ -328,8 +530,32 @@ export function DashboardModule({
         </div>
       </section>
 
-      {/* Primary 4-Column Executive KPI Strip */}
+      {/* Primary 4-Column Executive KPI Strip — Leading with Net Profit After All Costs */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <button
+          type="button"
+          onClick={() => onNavigate('reports')}
+          className="group text-left bg-white border border-slate-300 rounded-xl p-3.5 sm:p-5 hover:border-slate-500 transition-colors cursor-pointer flex flex-col justify-between"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <span className="text-[11px] sm:text-xs font-semibold text-slate-700">
+              Net Profit (After All Costs)
+            </span>
+            <ArrowUpRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-slate-900 transition-colors shrink-0" />
+          </div>
+          <p
+            className={`text-lg sm:text-2xl font-bold font-num tracking-tight mt-2 truncate ${
+              isProfitable ? 'text-[#15803D]' : 'text-red-700'
+            }`}
+          >
+            {formatINR(f.estimatedNetProfit)}
+          </p>
+          <p className="text-[11px] text-slate-500 font-num mt-2 pt-2 border-t border-slate-100 truncate">
+            {isProfitable ? 'Net Profit' : 'Net Loss'}
+            {metrics.totalRevenueWithOther > 0 ? ` · ${metrics.netMarginPct}% margin` : ''} · Costs {formatCompactINR(f.totalCosts)}
+          </p>
+        </button>
+
         <button
           type="button"
           onClick={() => onNavigate('clients-projects')}
@@ -337,59 +563,40 @@ export function DashboardModule({
         >
           <div className="flex items-start justify-between gap-2">
             <span className="text-[11px] sm:text-xs font-medium text-slate-500">
-              Window Sales (Excl. GST)
+              Total Revenue (Excl. GST)
             </span>
             <ArrowUpRight className="w-3.5 h-3.5 text-slate-300 group-hover:text-slate-700 transition-colors shrink-0" />
           </div>
           <p className="text-lg sm:text-2xl font-bold text-slate-900 font-num tracking-tight mt-2 truncate">
-            {formatINR(s.windowSalesExclGst)}
+            {formatINR(metrics.totalRevenueWithOther)}
           </p>
           <p className="text-[11px] text-slate-500 font-num mt-2 pt-2 border-t border-slate-100 truncate">
-            {s.finalBillsCount} {s.finalBillsCount === 1 ? 'bill' : 'bills'} · Incl. {formatINR(s.windowSalesInclGst)}
-          </p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onNavigate('hardware-sales')}
-          className="group text-left bg-white border border-slate-200 rounded-xl p-3.5 sm:p-5 hover:border-slate-400 transition-colors cursor-pointer flex flex-col justify-between"
-        >
-          <div className="flex items-start justify-between gap-2">
-            <span className="text-[11px] sm:text-xs font-medium text-slate-500">
-              Hardware Sales (Excl. GST)
-            </span>
-            <ArrowUpRight className="w-3.5 h-3.5 text-slate-300 group-hover:text-slate-700 transition-colors shrink-0" />
-          </div>
-          <p className="text-lg sm:text-2xl font-bold text-slate-900 font-num tracking-tight mt-2 truncate">
-            {formatINR(s.hardwareSalesExclGst)}
-          </p>
-          <p className="text-[11px] text-slate-500 font-num mt-2 pt-2 border-t border-slate-100 truncate">
-            Collected {formatINR(s.hardwareCollections)} · Due {formatINR(s.hardwareOutstanding)}
-          </p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onNavigate('reports')}
-          className="group text-left bg-white border border-slate-200 rounded-xl p-3.5 sm:p-5 hover:border-slate-400 transition-colors cursor-pointer flex flex-col justify-between"
-        >
-          <div className="flex items-start justify-between gap-2">
-            <span className="text-[11px] sm:text-xs font-medium text-slate-500">
-              Combined Revenue
-            </span>
-            <ArrowUpRight className="w-3.5 h-3.5 text-slate-300 group-hover:text-slate-700 transition-colors shrink-0" />
-          </div>
-          <p className="text-lg sm:text-2xl font-bold text-slate-900 font-num tracking-tight mt-2 truncate">
-            {formatINR(s.combinedSalesExclGst)}
-          </p>
-          <p className="text-[11px] text-slate-500 font-num mt-2 pt-2 border-t border-slate-100 truncate">
-            Month {formatCompactINR(s.monthlySales)} · Year {formatCompactINR(s.yearlySales)}
+            Win {formatCompactINR(s.windowSalesExclGst)} · Hw {formatCompactINR(s.hardwareSalesExclGst)}
           </p>
         </button>
 
         <button
           type="button"
           onClick={() => onNavigate('income-expenses')}
+          className="group text-left bg-white border border-slate-200 rounded-xl p-3.5 sm:p-5 hover:border-slate-400 transition-colors cursor-pointer flex flex-col justify-between"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <span className="text-[11px] sm:text-xs font-medium text-slate-500">
+              All Costs Deducted
+            </span>
+            <ArrowUpRight className="w-3.5 h-3.5 text-slate-300 group-hover:text-slate-700 transition-colors shrink-0" />
+          </div>
+          <p className="text-lg sm:text-2xl font-bold text-slate-900 font-num tracking-tight mt-2 truncate">
+            {formatINR(f.totalCosts)}
+          </p>
+          <p className="text-[11px] text-slate-500 font-num mt-2 pt-2 border-t border-slate-100 truncate">
+            Mat {formatCompactINR(f.materialCostCut)} · Pay {formatCompactINR(f.employeeWages)} · Exp {formatCompactINR(f.operatingExpenses)}
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('clients-projects', 'outstanding')}
           className="group text-left bg-white border border-slate-200 rounded-xl p-3.5 sm:p-5 hover:border-slate-400 transition-colors cursor-pointer flex flex-col justify-between"
         >
           <div className="flex items-start justify-between gap-2">
@@ -416,6 +623,572 @@ export function DashboardModule({
             </div>
           </div>
         </button>
+      </div>
+
+      {/* Primary Analytical Row: Fixed 6-Month Chart (2 cols) + All-Costs P&L Snapshot (1 col) */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-5 items-stretch">
+        <Panel
+          title="6-Month Financial Trend"
+          subtitle={
+            chartMode === 'revenue'
+              ? 'Window sales vs Hardware sales (excl. GST) and customer cash collected'
+              : chartMode === 'cashflow'
+              ? 'Monthly customer cash collections compared against total business costs'
+              : 'Monthly net profit after deducting materials, wages, and operating expenses'
+          }
+          action={
+            <div className="inline-flex p-0.5 bg-slate-100 rounded-lg border border-slate-200/80">
+              {(
+                [
+                  ['revenue', 'Sales & Cash'],
+                  ['cashflow', 'Cash vs Costs'],
+                  ['profit', 'Net Profit'],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setChartMode(mode)}
+                  className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    chartMode === mode
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          }
+          className="lg:col-span-2 flex flex-col"
+        >
+          {/* Clean inline legend */}
+          <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-600 mb-3">
+            {chartMode === 'revenue' ? (
+              <>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-xs bg-[#0F172A] inline-block" />
+                  Window Sales
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-xs bg-[#64748B] inline-block" />
+                  Hardware Sales
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-xs bg-[#15803D] inline-block" />
+                  Collections
+                </span>
+              </>
+            ) : chartMode === 'cashflow' ? (
+              <>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-xs bg-[#15803D] inline-block" />
+                  Cash Collected
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-xs bg-[#D97706] inline-block" />
+                  All Costs (Mat + Wages + Exp)
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-xs bg-[#15803D] inline-block" />
+                  Monthly Profit
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-xs bg-[#DC2626] inline-block" />
+                  Monthly Loss
+                </span>
+              </>
+            )}
+          </div>
+
+          <div ref={setChartEl} className="w-full min-w-0 relative" style={{ height: chartHeight }}>
+            <BarChart
+              width={effectiveChartWidth}
+              height={chartHeight}
+              data={data.monthlySeries}
+              margin={{ top: 8, right: 12, left: 0, bottom: 0 }}
+              barGap={3}
+            >
+              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
+              <XAxis
+                dataKey="month"
+                axisLine={false}
+                tickLine={false}
+                tick={{ fontSize: 11, fill: '#64748b' }}
+              />
+              <YAxis
+                width={58}
+                axisLine={false}
+                tickLine={false}
+                tickFormatter={(v) => formatCompactINR(Number(v || 0))}
+                tick={{ fontSize: 11, fill: '#64748b' }}
+              />
+              <Tooltip
+                cursor={{ fill: '#f1f5f9' }}
+                formatter={(value) => formatINR(Number(value || 0))}
+                contentStyle={{
+                  borderRadius: 10,
+                  border: '1px solid #e2e8f0',
+                  boxShadow: '0 4px 12px rgba(15, 23, 42, 0.08)',
+                  fontSize: 12,
+                }}
+              />
+              {chartMode === 'profit' && <ReferenceLine y={0} stroke="#94a3b8" strokeDasharray="2 2" />}
+              {chartMode === 'revenue' ? (
+                <>
+                  <Bar dataKey="windowSales" name="Window Sales" fill="#0F172A" radius={[4, 4, 0, 0]} maxBarSize={24} />
+                  <Bar dataKey="hardwareSales" name="Hardware Sales" fill="#64748B" radius={[4, 4, 0, 0]} maxBarSize={24} />
+                  <Bar dataKey="collections" name="Collections" fill="#15803D" radius={[4, 4, 0, 0]} maxBarSize={24} />
+                </>
+              ) : chartMode === 'cashflow' ? (
+                <>
+                  <Bar dataKey="collections" name="Cash Collected" fill="#15803D" radius={[4, 4, 0, 0]} maxBarSize={28} />
+                  <Bar dataKey="expenses" name="All Costs" fill="#D97706" radius={[4, 4, 0, 0]} maxBarSize={28} />
+                </>
+              ) : (
+                <Bar dataKey="netProfit" name="Net Profit" radius={[4, 4, 0, 0]} maxBarSize={34}>
+                  {data.monthlySeries.map((entry, idx) => (
+                    <Cell
+                      key={`profit-cell-${idx}`}
+                      fill={(entry.netProfit || 0) >= 0 ? '#15803D' : '#DC2626'}
+                    />
+                  ))}
+                </Bar>
+              )}
+            </BarChart>
+
+            {!metrics.hasChartData && (
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                <p className="text-xs text-slate-400 bg-white/90 px-3 py-1.5 rounded-md border border-slate-200">
+                  No sales, collections, or costs recorded in the last 6 months yet.
+                </p>
+              </div>
+            )}
+          </div>
+        </Panel>
+
+        <Panel
+          title="Profit & Loss After All Costs"
+          subtitle="Every revenue source minus materials, wages & expenses"
+          action={
+            <StatusText
+              label={isProfitable ? 'Profitable' : 'In Loss'}
+              tone={isProfitable ? 'success' : 'danger'}
+            />
+          }
+          className="flex flex-col justify-between"
+        >
+          <div className="divide-y divide-slate-100 text-xs sm:text-sm">
+            <div className="flex items-center justify-between py-2">
+              <span className="text-slate-600">Window + Hardware Sales</span>
+              <span className="font-semibold font-num text-slate-900">{formatINR(s.combinedSalesExclGst)}</span>
+            </div>
+            {f.otherIncome > 0 && (
+              <div className="flex items-center justify-between py-2">
+                <span className="text-slate-600">Other Income</span>
+                <span className="font-num text-emerald-700">+ {formatINR(f.otherIncome)}</span>
+              </div>
+            )}
+            <div className="flex items-center justify-between py-2">
+              <span className="text-slate-600">Less: Material / Supplier Costs</span>
+              <span className="font-num text-slate-800">- {formatINR(f.materialCostCut)}</span>
+            </div>
+            <div className="flex items-center justify-between py-2">
+              <span className="text-slate-600">Less: Staff &amp; Team Payroll</span>
+              <span className="font-num text-slate-800">- {formatINR(f.employeeWages)}</span>
+            </div>
+            <div className="flex items-center justify-between py-2">
+              <span className="text-slate-600">Less: Operating Expenses</span>
+              <span className="font-num text-slate-800">- {formatINR(f.operatingExpenses)}</span>
+            </div>
+            <div className="flex items-center justify-between py-2">
+              <span className="text-slate-600 font-medium">Total Costs Cut</span>
+              <span className="font-semibold font-num text-amber-700">{formatINR(f.totalCosts)}</span>
+            </div>
+          </div>
+
+          <div className="mt-3 pt-3 border-t border-slate-200 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-xs sm:text-sm font-semibold text-slate-900">Net Profit (After Costs)</p>
+                <p className="text-[11px] text-slate-500 font-num">
+                  {metrics.totalRevenueWithOther > 0
+                    ? `${metrics.netMarginPct}% net margin · Excl. GST`
+                    : 'Revenue minus all period costs'}
+                </p>
+              </div>
+              <span
+                className={`text-base sm:text-lg font-bold font-num ${
+                  isProfitable ? 'text-[#15803D]' : 'text-red-700'
+                }`}
+              >
+                {formatINR(f.estimatedNetProfit)}
+              </span>
+            </div>
+
+            <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500 font-num">
+              <span>Net Cash Flow (In − Out)</span>
+              <span className={f.netCashFlow >= 0 ? 'text-emerald-700 font-semibold' : 'text-red-700 font-semibold'}>
+                {formatINR(f.netCashFlow)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-[11px] text-slate-500 font-num">
+              <span>GST Payable · Supplier Due</span>
+              <span className="text-slate-700">
+                {formatCompactINR(s.gstCollected)} · {formatCompactINR(f.supplierOutstanding)}
+              </span>
+            </div>
+          </div>
+        </Panel>
+      </div>
+
+      {/* AI Business Growth Advisor (LOOP.ai-style executive intelligence) */}
+      <Panel
+        title="Business Growth Advisor"
+        subtitle="AI-powered profit diagnosis and concrete actions to make more money from your live ledger"
+        action={
+          <div className="flex items-center gap-3">
+            {advisor && <StatusText label={advisor.healthStatus} tone={healthTone} />}
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => loadAdvisorInsights({ forceRefresh: true })}
+              disabled={advisorLoading}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${advisorLoading ? 'animate-spin' : ''}`} />
+              <span>{advisorLoading ? 'Analyzing...' : 'Refresh Insights'}</span>
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-5">
+          {/* Interactive Ask Advisor Input */}
+          <form onSubmit={handleAskQuestion} className="space-y-2">
+            <div className="flex flex-col sm:flex-row gap-2">
+              <Input
+                value={questionInput}
+                onChange={(e) => setQuestionInput(e.target.value)}
+                placeholder="Ask your Business Advisor anything (e.g., Where am I losing money? How to hit higher profit?)..."
+                disabled={advisorLoading}
+                className="flex-1"
+              />
+              <Button type="submit" disabled={advisorLoading || !questionInput.trim()} className="shrink-0">
+                <Send className="w-3.5 h-3.5" />
+                <span>Ask Advisor</span>
+              </Button>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500">
+              <span>Try asking:</span>
+              {QUICK_QUESTIONS.map((q) => (
+                <button
+                  key={q}
+                  type="button"
+                  disabled={advisorLoading}
+                  onClick={() => loadAdvisorInsights({ question: q, forceRefresh: true })}
+                  className="text-slate-700 hover:text-slate-950 underline underline-offset-2 cursor-pointer disabled:opacity-50"
+                >
+                  {q}
+                </button>
+              ))}
+            </div>
+          </form>
+
+          {advisorError && (
+            <div className="border border-red-200 bg-red-50/70 rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <p className="text-xs text-red-800">{advisorError}</p>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => loadAdvisorInsights({ question: lastAskedQuestion || undefined, forceRefresh: true })}
+              >
+                Retry Analysis
+              </Button>
+            </div>
+          )}
+
+          {advisorLoading && !advisor && (
+            <div className="py-8 text-center space-y-2">
+              <p className="text-xs font-medium text-slate-700">
+                Reviewing sales, expenses, payroll, receivables, and stalled projects...
+              </p>
+              <p className="text-[11px] text-slate-400">
+                Preparing profit recommendations tailored to your business
+              </p>
+            </div>
+          )}
+
+          {advisor && (
+            <div className={`space-y-5 transition-opacity duration-200 ${advisorLoading ? 'opacity-60' : 'opacity-100'}`}>
+              {/* Executive Verdict */}
+              <div className="pb-4 border-b border-slate-200 space-y-1.5">
+                <p className="text-sm sm:text-base font-semibold text-slate-900 leading-snug">
+                  {advisor.headline}
+                </p>
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed max-w-4xl">
+                  {advisor.summary}
+                </p>
+                {advisor.quickAnswer && (
+                  <div className="mt-3 pt-3 border-t border-slate-100">
+                    <p className="text-[11px] font-semibold text-slate-500">
+                      {lastAskedQuestion ? `Answer to "${lastAskedQuestion}"` : 'Direct Answer'}
+                    </p>
+                    <p className="text-xs sm:text-sm text-slate-800 mt-1 leading-relaxed">
+                      {advisor.quickAnswer}
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              {/* Actionable Profit Levers: What to Change to Make More Money */}
+              <div>
+                <div className="flex items-center justify-between mb-3">
+                  <h4 className="text-xs sm:text-sm font-semibold text-slate-900">
+                    What to Change to Make More Money
+                  </h4>
+                  <span className="text-[11px] text-slate-400">
+                    {advisor.profitLevers.length} prioritized actions
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {advisor.profitLevers.map((lever, idx) => (
+                    <div
+                      key={`${lever.title}-${idx}`}
+                      className="border border-slate-200 rounded-lg p-3.5 flex flex-col justify-between gap-2.5 bg-slate-50/40"
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="font-medium text-slate-500">
+                            0{idx + 1}. {lever.category}
+                          </span>
+                          <span className="font-semibold font-num text-[#15803D]">{lever.impact}</span>
+                        </div>
+                        <p className="text-xs sm:text-sm font-semibold text-slate-900 leading-snug">
+                          {lever.title}
+                        </p>
+                        <p className="text-xs text-slate-600 leading-relaxed">{lever.why}</p>
+                        <p className="text-xs text-slate-800 pt-1">
+                          <span className="font-semibold text-slate-900">Next step:</span> {lever.nextStep}
+                        </p>
+                      </div>
+                      <div className="pt-2 border-t border-slate-200/70 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => onNavigate(lever.targetTab)}
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-slate-800 hover:text-[#15803D] transition-colors cursor-pointer"
+                        >
+                          <span>Open {TAB_LABELS[lever.targetTab] || 'Module'}</span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Operational Bottlenecks */}
+              {advisor.bottlenecks.length > 0 && (
+                <div className="pt-4 border-t border-slate-200">
+                  <h4 className="text-xs sm:text-sm font-semibold text-slate-900 mb-2.5">
+                    Bottlenecks Slowing Down Cash &amp; Delivery
+                  </h4>
+                  <div className="divide-y divide-slate-100">
+                    {advisor.bottlenecks.map((b, idx) => (
+                      <div
+                        key={`${b.projectOrArea}-${idx}`}
+                        className="py-2.5 flex flex-col sm:flex-row sm:items-baseline justify-between gap-1 sm:gap-4 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-semibold text-slate-900">{b.projectOrArea}</span>
+                          <span className="text-slate-400 mx-1.5">·</span>
+                          <span className="text-slate-600">{b.issue}</span>
+                        </div>
+                        <p className="text-slate-800 sm:text-right shrink-0 max-w-md">
+                          <span className="font-medium text-amber-700">Fix:</span> {b.fix}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </Panel>
+
+      {/* Today's Operations & Pending Projects ("What's Going On Today" + "Why It's Pending") */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5 items-stretch">
+        <Panel
+          title="What’s Going On Today"
+          subtitle={`Live activity for ${ops.todayDate} · Staff attendance, site work, counter sales & collections`}
+          action={
+            <Button variant="secondary" size="sm" onClick={() => onNavigate('attendance')}>
+              Attendance
+            </Button>
+          }
+          className="flex flex-col"
+        >
+          {/* Quiet Today Summary Strip */}
+          <div className="grid grid-cols-3 gap-3 pb-3.5 mb-3.5 border-b border-slate-200 text-xs">
+            <div>
+              <p className="text-[11px] text-slate-500">Staff Present Today</p>
+              <p className="text-sm sm:text-base font-bold font-num text-slate-900 mt-0.5">
+                {ops.attendanceToday.presentCount + ops.attendanceToday.halfDayCount}
+                <span className="text-xs font-normal text-slate-400"> / {ops.attendanceToday.totalStaff}</span>
+              </p>
+              <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                {ops.attendanceToday.presentNames.length > 0
+                  ? ops.attendanceToday.presentNames.slice(0, 3).join(', ')
+                  : 'Attendance not marked yet'}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] text-slate-500">Today Collections</p>
+              <p className="text-sm sm:text-base font-bold font-num text-[#15803D] mt-0.5 truncate">
+                {formatINR(ops.todayCollectionsTotal)}
+              </p>
+              <p className="text-[11px] text-slate-500 font-num mt-0.5 truncate">
+                {ops.todayHardwareBillsCount} counter {ops.todayHardwareBillsCount === 1 ? 'bill' : 'bills'}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] text-slate-500">Today Expenses</p>
+              <p className="text-sm sm:text-base font-bold font-num text-slate-900 mt-0.5 truncate">
+                {formatINR(ops.todayExpensesTotal)}
+              </p>
+              <p className="text-[11px] text-slate-500 font-num mt-0.5 truncate">
+                {ops.activeWorkToday.length} active {ops.activeWorkToday.length === 1 ? 'job' : 'jobs'}
+              </p>
+            </div>
+          </div>
+
+          {ops.activeWorkToday.length === 0 ? (
+            <div className="py-6 text-center space-y-1.5">
+              <p className="text-xs font-medium text-slate-600">
+                No scheduled measurements, installations, or workshop jobs logged for today yet.
+              </p>
+              <p className="text-[11px] text-slate-400">
+                Move a project to Fabrication / Installation or log site work in Payroll to track live work here.
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {ops.activeWorkToday.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onNavigate(item.targetTab, item.targetFilter)}
+                  className="w-full text-left py-2.5 flex items-start justify-between gap-3 hover:bg-slate-50/80 transition-colors cursor-pointer group"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      <span className="font-semibold text-slate-900">{item.title}</span>
+                      <span className="text-slate-300">·</span>
+                      <span className="text-[11px] font-medium text-[#15803D]">{item.type}</span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-0.5 truncate">{item.subtitle}</p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0 text-[11px] text-slate-500">
+                    <span className="hidden sm:inline">{item.stage}</span>
+                    <ArrowUpRight className="w-3.5 h-3.5 text-slate-300 group-hover:text-slate-800" />
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </Panel>
+
+        <Panel
+          title={`Pending Projects & Why (${ops.totalPendingCount})`}
+          subtitle="Open jobs with exact reason they are waiting and days in current stage"
+          action={
+            <div className="inline-flex p-0.5 bg-slate-100 rounded-lg border border-slate-200/80">
+              {(
+                [
+                  ['all', 'All'],
+                  ['high', 'Urgent'],
+                  ['payment', 'Payment'],
+                  ['work', 'Site/Shop'],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setPendingFilter(key)}
+                  className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    pendingFilter === key
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          }
+          className="flex flex-col"
+        >
+          {filteredPendingProjects.length === 0 ? (
+            <div className="py-8 text-center">
+              <p className="text-xs text-slate-500">
+                No pending projects match this filter right now.
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100 max-h-[340px] overflow-y-auto pr-1">
+              {filteredPendingProjects.map((proj) => (
+                <button
+                  key={proj.id}
+                  type="button"
+                  onClick={() => onNavigate('clients-projects', proj.stage)}
+                  className="w-full text-left py-2.5 hover:bg-slate-50/80 transition-colors cursor-pointer group"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-900 truncate">
+                        {proj.projectRef} · {proj.customerName}
+                        <span className="font-normal text-slate-500"> — {proj.title}</span>
+                      </p>
+                      <p className="text-[11px] text-slate-700 mt-0.5 leading-snug">
+                        <span className="font-medium text-slate-500">Why pending:</span> {proj.reason}
+                      </p>
+                    </div>
+                    <div className="text-right shrink-0 space-y-0.5">
+                      <p
+                        className={`text-[11px] font-semibold font-num ${
+                          proj.urgency === 'high'
+                            ? 'text-red-700'
+                            : proj.urgency === 'medium'
+                            ? 'text-amber-700'
+                            : 'text-slate-500'
+                        }`}
+                      >
+                        {proj.urgency === 'high' ? 'Urgent · ' : ''}
+                        {proj.daysWaiting}d
+                      </p>
+                      {proj.balanceDue > 1 && (
+                        <p className="text-[11px] font-num font-semibold text-amber-700">
+                          Due {formatCompactINR(proj.balanceDue)}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 text-[11px] text-slate-400 mt-1">
+                    <span>Stage: {proj.stage}</span>
+                    {proj.area && (
+                      <>
+                        <span>·</span>
+                        <span className="truncate">{proj.area}</span>
+                      </>
+                    )}
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </Panel>
       </div>
 
       {/* 4-Stage Window Project Value Funnel */}
@@ -455,13 +1228,7 @@ export function DashboardModule({
           ].map((col, idx) => (
             <div
               key={col.step}
-              className={
-                idx === 0
-                  ? 'lg:pr-5'
-                  : idx === 3
-                  ? 'lg:pl-5'
-                  : 'lg:px-5'
-              }
+              className={idx === 0 ? 'lg:pr-5' : idx === 3 ? 'lg:pl-5' : 'lg:px-5'}
             >
               <p className="text-[11px] sm:text-xs font-medium text-slate-500">{col.step}</p>
               <p className={`text-base sm:text-xl font-bold font-num mt-1 truncate ${col.tone}`}>
@@ -473,186 +1240,7 @@ export function DashboardModule({
         </div>
       </Panel>
 
-      {/* Primary Analytical Row: 6-Month Chart (2 cols) + P&L Snapshot (1 col) */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-5 items-stretch">
-        <Panel
-          title="6-Month Financial Trend"
-          subtitle={
-            chartMode === 'revenue'
-              ? 'Window sales vs Hardware sales (excl. GST) and cash collected'
-              : 'Monthly customer cash collections compared against operating expenses'
-          }
-          action={
-            <div className="inline-flex p-0.5 bg-slate-100 rounded-lg border border-slate-200/80">
-              <button
-                type="button"
-                onClick={() => setChartMode('revenue')}
-                className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                  chartMode === 'revenue' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Sales &amp; Cash
-              </button>
-              <button
-                type="button"
-                onClick={() => setChartMode('cashflow')}
-                className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                  chartMode === 'cashflow' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Cash vs Expenses
-              </button>
-            </div>
-          }
-          className="lg:col-span-2 flex flex-col"
-        >
-          {/* Clean inline legend */}
-          <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-600 mb-3">
-            {chartMode === 'revenue' ? (
-              <>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-xs bg-[#0F172A] inline-block" />
-                  Window Sales
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-xs bg-[#64748B] inline-block" />
-                  Hardware Sales
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-xs bg-[#15803D] inline-block" />
-                  Collections
-                </span>
-              </>
-            ) : (
-              <>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-xs bg-[#15803D] inline-block" />
-                  Cash Collected
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-xs bg-amber-600 inline-block" />
-                  Operating Expenses
-                </span>
-              </>
-            )}
-          </div>
-
-          <div ref={chartBoxRef} className="w-full min-w-0" style={{ height: chartHeight }}>
-            {chartWidth > 0 && (
-              <BarChart
-                width={chartWidth}
-                height={chartHeight}
-                data={data.monthlySeries}
-                margin={{ top: 6, right: 8, left: 0, bottom: 0 }}
-                barGap={3}
-              >
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
-                <XAxis
-                  dataKey="month"
-                  axisLine={false}
-                  tickLine={false}
-                  tick={{ fontSize: 11, fill: '#64748b' }}
-                />
-                <YAxis
-                  width={56}
-                  axisLine={false}
-                  tickLine={false}
-                  tickFormatter={(v) => formatCompactINR(Number(v || 0))}
-                  tick={{ fontSize: 11, fill: '#64748b' }}
-                />
-                <Tooltip
-                  cursor={{ fill: '#f1f5f9' }}
-                  formatter={(value) => formatINR(Number(value || 0))}
-                  contentStyle={{
-                    borderRadius: 10,
-                    border: '1px solid #e2e8f0',
-                    boxShadow: '0 4px 12px rgba(15, 23, 42, 0.08)',
-                    fontSize: 12,
-                  }}
-                />
-                {chartMode === 'revenue' ? (
-                  <>
-                    <Bar dataKey="windowSales" name="Window Sales" fill="#0F172A" radius={[4, 4, 0, 0]} maxBarSize={24} />
-                    <Bar dataKey="hardwareSales" name="Hardware Sales" fill="#64748B" radius={[4, 4, 0, 0]} maxBarSize={24} />
-                    <Bar dataKey="collections" name="Collections" fill="#15803D" radius={[4, 4, 0, 0]} maxBarSize={24} />
-                  </>
-                ) : (
-                  <>
-                    <Bar dataKey="collections" name="Cash Collected" fill="#15803D" radius={[4, 4, 0, 0]} maxBarSize={28} />
-                    <Bar dataKey="expenses" name="Operating Expenses" fill="#D97706" radius={[4, 4, 0, 0]} maxBarSize={28} />
-                  </>
-                )}
-              </BarChart>
-            )}
-          </div>
-        </Panel>
-
-        <Panel
-          title="Operating P&L Snapshot"
-          subtitle="GST liability excluded from net revenue"
-          action={
-            <StatusText
-              label={f.costDataComplete ? 'Verified Costs' : 'Estimated'}
-              tone={f.costDataComplete ? 'success' : 'warning'}
-            />
-          }
-          className="flex flex-col"
-        >
-          <div className="divide-y divide-slate-100 text-xs sm:text-sm">
-            <div className="flex items-center justify-between py-2">
-              <span className="text-slate-600">Customer Collections</span>
-              <span className="font-semibold font-num text-emerald-700">{formatINR(f.totalCustomerCollections)}</span>
-            </div>
-            <div className="flex items-center justify-between py-2">
-              <span className="text-slate-600">GST Collected (Tax Payable)</span>
-              <span className="font-num text-slate-700">{formatINR(s.gstCollected)}</span>
-            </div>
-            <div className="flex items-center justify-between py-2">
-              <span className="text-slate-600">Material Purchases</span>
-              <span className="font-num text-slate-900">{formatINR(f.materialPurchaseCosts)}</span>
-            </div>
-            <div className="flex items-center justify-between py-2">
-              <span className="text-slate-600">Employee Wages</span>
-              <span className="font-num text-slate-900">{formatINR(f.employeeWages)}</span>
-            </div>
-            <div className="flex items-center justify-between py-2">
-              <span className="text-slate-600">Operating Expenses</span>
-              <span className="font-num text-slate-900">{formatINR(f.operatingExpenses)}</span>
-            </div>
-            <div className="flex items-center justify-between py-2">
-              <span className="text-slate-600">Supplier Payable</span>
-              <span className="font-num text-amber-700 font-medium">{formatINR(f.supplierOutstanding)}</span>
-            </div>
-            <div className="flex items-center justify-between py-2">
-              <span className="text-slate-600">
-                Gross Profit
-                {s.combinedSalesExclGst > 0 && (
-                  <span className="text-slate-400 font-num ml-1.5">({metrics.grossMarginPct}%)</span>
-                )}
-              </span>
-              <span className="font-semibold font-num text-slate-900">{formatINR(f.estimatedGrossProfit)}</span>
-            </div>
-          </div>
-
-          <div className="mt-3 pt-3 border-t border-slate-200 flex items-center justify-between">
-            <div>
-              <p className="text-xs sm:text-sm font-semibold text-slate-900">Net Operating Profit</p>
-              <p className="text-[11px] text-slate-500 font-num">
-                {s.combinedSalesExclGst > 0 ? `${metrics.netMarginPct}% net margin` : 'Excl. GST & capital assets'}
-              </p>
-            </div>
-            <span
-              className={`text-base sm:text-lg font-bold font-num ${
-                f.estimatedNetProfit >= 0 ? 'text-emerald-700' : 'text-red-700'
-              }`}
-            >
-              {formatINR(f.estimatedNetProfit)}
-            </span>
-          </div>
-        </Panel>
-      </div>
-
-      {/* Bottom Operational Row: Workflow Queue + Inventory Health */}
+      {/* Bottom Operational Row: Workflow Queue + Receivables & Payables Overview */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5">
         <Panel
           title="Project Workflow Queue"
@@ -695,8 +1283,8 @@ export function DashboardModule({
         </Panel>
 
         <Panel
-          title="Receivables & Rates Overview"
-          subtitle="Pending customer dues, supplier balances, and quick access to saved material rates"
+          title="Receivables, Payables & Rates"
+          subtitle="Pending customer dues, supplier balances, worker payroll due, and saved rates"
           action={
             <Button variant="secondary" size="sm" onClick={() => onNavigate('rates')}>
               Manage Rates
@@ -748,15 +1336,15 @@ export function DashboardModule({
 
             <button
               type="button"
-              onClick={() => onNavigate('rates')}
+              onClick={() => onNavigate('payroll')}
               className="group text-left p-3 rounded-lg border border-slate-200 hover:border-slate-400 transition-colors cursor-pointer"
             >
               <div className="flex items-center justify-between gap-1">
-                <p className="text-[11px] text-slate-500">Saved Material Rates</p>
+                <p className="text-[11px] text-slate-500">Worker Payroll Due</p>
                 <ArrowUpRight className="w-3.5 h-3.5 text-slate-300 group-hover:text-slate-700 shrink-0" />
               </div>
               <p className="text-base sm:text-lg font-bold font-num text-slate-900 mt-1 truncate">
-                {inv.totalProducts} <span className="text-xs font-normal text-slate-400">items</span>
+                {formatINR(f.workerPayables || 0)}
               </p>
             </button>
           </div>
@@ -765,6 +1353,8 @@ export function DashboardModule({
             <span className="text-slate-600">
               Total Customer Receivables:{' '}
               <strong className="font-num text-slate-900">{formatINR(s.outstandingCustomerBalances)}</strong>
+              <span className="text-slate-400 mx-1.5">·</span>
+              <span>{inv.totalProducts} saved rates</span>
             </span>
             <button
               type="button"

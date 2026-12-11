@@ -10,6 +10,9 @@ import {
   AlertCircle,
   UserPlus,
   Upload,
+  GripVertical,
+  ArrowUp,
+  ArrowDown,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import {
@@ -70,8 +73,10 @@ export function SettingsModule({
   const [initingDb, setInitingDb] = useState(false);
   const [sheetIdInput, setSheetIdInput] = useState(settings.spreadsheetIdOverride || '');
 
-  // New stage & units helpers
+  // New stage, drag reorder & units helpers
   const [newStageName, setNewStageName] = useState('');
+  const [dragStageIdx, setDragStageIdx] = useState<number | null>(null);
+  const [dragOverStageIdx, setDragOverStageIdx] = useState<number | null>(null);
   const [unitsText, setUnitsText] = useState(settings.inventoryUnits.join(', '));
   const [methodsText, setMethodsText] = useState(settings.paymentMethods.join(', '));
 
@@ -213,6 +218,20 @@ export function SettingsModule({
       ...prev,
       projectStages: prev.projectStages.map((s) => (s.id === id ? { ...s, ...patch } : s)),
     }));
+  };
+
+  const handleMoveStage = (fromIdx: number, toIdx: number) => {
+    if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0) return;
+    setDraft((prev) => {
+      if (fromIdx >= prev.projectStages.length || toIdx >= prev.projectStages.length) return prev;
+      const next = [...prev.projectStages];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      return {
+        ...prev,
+        projectStages: next.map((stage, idx) => ({ ...stage, order: idx + 1 })),
+      };
+    });
   };
 
   const handleCreateUser = async (e: React.FormEvent) => {
@@ -706,11 +725,11 @@ export function SettingsModule({
         </div>
       )}
 
-      {/* Configurable 25 Project Stages */}
+      {/* Configurable Project Stages */}
       {tab === 'stages' && (
         <Panel
           title="Configurable Project Workflow Stages"
-          subtitle="Rename, activate/deactivate, or append stages used across Clients & Projects and Dashboard pipeline."
+          subtitle="Drag stages up or down (or use the arrows), rename, activate/deactivate, or add stages, then click Save Stages."
           action={
             isOwner && (
               <Button size="sm" onClick={() => handleSaveSettings()} disabled={saving}>
@@ -734,28 +753,112 @@ export function SettingsModule({
             </div>
           )}
 
-          <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg">
-            {draft.projectStages.map((stage, idx) => (
-              <div key={stage.id} className="flex items-center gap-3 px-3.5 py-2.5">
-                <span className="text-xs font-num text-slate-400 w-6">{idx + 1}.</span>
-                <input
-                  type="text"
-                  value={stage.name}
-                  disabled={!isOwner}
-                  onChange={(e) => handleStageChange(stage.id, { name: e.target.value })}
-                  className="flex-1 text-sm text-slate-900 bg-transparent border-b border-transparent focus:border-slate-400 focus:outline-none py-0.5"
-                />
-                <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
+          <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg overflow-hidden">
+            {draft.projectStages.map((stage, idx) => {
+              const isDragging = dragStageIdx === idx;
+              const isDropTarget = dragStageIdx !== null && dragOverStageIdx === idx && dragStageIdx !== idx;
+              const dropBorderClass = isDropTarget
+                ? dragStageIdx! < idx
+                  ? 'border-b-2 border-b-[#15803D] bg-emerald-50/40'
+                  : 'border-t-2 border-t-[#15803D] bg-emerald-50/40'
+                : '';
+              return (
+                <div
+                  key={stage.id}
+                  onMouseDown={(e) => {
+                    if (!isOwner) return;
+                    if (!(e.target as HTMLElement).closest('input, select, textarea, button, label')) {
+                      e.currentTarget.draggable = true;
+                    }
+                  }}
+                  onMouseUp={(e) => {
+                    e.currentTarget.draggable = false;
+                  }}
+                  onDragStart={(e) => {
+                    if (!isOwner) return;
+                    setDragStageIdx(idx);
+                    setDragOverStageIdx(idx);
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData('text/plain', String(idx));
+                  }}
+                  onDragOver={(e) => {
+                    if (!isOwner || dragStageIdx === null) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    if (dragOverStageIdx !== idx) {
+                      setDragOverStageIdx(idx);
+                    }
+                  }}
+                  onDrop={(e) => {
+                    if (!isOwner) return;
+                    e.preventDefault();
+                    if (dragStageIdx !== null && dragStageIdx !== idx) {
+                      handleMoveStage(dragStageIdx, idx);
+                    }
+                    setDragStageIdx(null);
+                    setDragOverStageIdx(null);
+                  }}
+                  onDragEnd={(e) => {
+                    e.currentTarget.draggable = false;
+                    setDragStageIdx(null);
+                    setDragOverStageIdx(null);
+                  }}
+                  className={`flex items-center gap-2.5 px-3 py-2.5 bg-white transition-colors ${
+                    isDragging ? 'opacity-45 bg-slate-50' : ''
+                  } ${dropBorderClass}`}
+                >
+                  {isOwner && (
+                    <span
+                      title="Drag to reorder"
+                      className="text-slate-400 hover:text-slate-600 cursor-grab active:cursor-grabbing shrink-0 select-none"
+                    >
+                      <GripVertical className="w-4 h-4" />
+                    </span>
+                  )}
+                  <span className="text-xs font-num text-slate-400 w-6 shrink-0 select-none">{idx + 1}.</span>
                   <input
-                    type="checkbox"
-                    checked={stage.active}
+                    type="text"
+                    value={stage.name}
                     disabled={!isOwner}
-                    onChange={(e) => handleStageChange(stage.id, { active: e.target.checked })}
+                    onChange={(e) => handleStageChange(stage.id, { name: e.target.value })}
+                    className="flex-1 min-w-0 text-sm text-slate-900 bg-transparent border-b border-transparent focus:border-slate-400 focus:outline-none py-0.5"
                   />
-                  Active
-                </label>
-              </div>
-            ))}
+                  {isOwner && (
+                    <div className="inline-flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => handleMoveStage(idx, idx - 1)}
+                        title="Move up"
+                        aria-label={`Move ${stage.name} up`}
+                        className="p-1 rounded text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === draft.projectStages.length - 1}
+                        onClick={() => handleMoveStage(idx, idx + 1)}
+                        title="Move down"
+                        aria-label={`Move ${stage.name} down`}
+                        className="p-1 rounded text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                  <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={stage.active}
+                      disabled={!isOwner}
+                      onChange={(e) => handleStageChange(stage.id, { active: e.target.checked })}
+                    />
+                    Active
+                  </label>
+                </div>
+              );
+            })}
           </div>
         </Panel>
       )}

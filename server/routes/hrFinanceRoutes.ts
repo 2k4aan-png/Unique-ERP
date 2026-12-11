@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { db } from '../db/sheetsAdapter.js';
 import { AuthedRequest, listStoredUsers, requireAuth, requireRole, saveStoredUser } from '../auth.js';
 import { todayISO } from '../../shared/types.js';
+import { BusinessAdvisorPayload, generateBusinessAdvisorInsights } from '../lib/gemini.js';
 
 export const hrFinanceRouter = Router();
 hrFinanceRouter.use(requireAuth);
@@ -333,9 +334,13 @@ const employeeSchema = z.object({
   notes: z.string().trim().optional().default(''),
 });
 
-hrFinanceRouter.get('/employees', async (_req, res) => {
+hrFinanceRouter.get('/employees', async (req, res) => {
   try {
-    const employees = await db.getAll('Employees');
+    const includePiecework = String(req.query.includePiecework || '') === 'true';
+    const all = await db.getAll('Employees');
+    const employees = includePiecework
+      ? all
+      : all.filter((e) => e.payroll_frequency !== 'PieceworkOnly');
     res.json({ employees: employees.sort((a, b) => a.name.localeCompare(b.name)) });
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
@@ -1000,403 +1005,879 @@ function dateMatchesPeriod(dateStr: string, period: string, refDate: string): bo
   return true;
 }
 
-hrFinanceRouter.get('/dashboard', async (req, res) => {
+function diffDaysISO(fromDateStr: string, toDateStr: string): number {
+  const fromClean = String(fromDateStr || '').slice(0, 10);
+  const toClean = String(toDateStr || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fromClean) || !/^\d{4}-\d{2}-\d{2}$/.test(toClean)) return 0;
+  const fromMs = Date.parse(`${fromClean}T00:00:00Z`);
+  const toMs = Date.parse(`${toClean}T00:00:00Z`);
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) return 0;
+  return Math.max(0, Math.round((toMs - fromMs) / 86_400_000));
+}
+
+function getLatestTimelineDate(timelineJson: string, fallback: string): string {
   try {
-    const period = String(req.query.period || 'monthly'); // daily | monthly | yearly | all
-    const refDate = String(req.query.date || todayISO());
-    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const arr = JSON.parse(timelineJson || '[]');
+    if (Array.isArray(arr) && arr.length > 0) {
+      const last = arr[arr.length - 1];
+      const dt = String(last?.date || last?.timestamp || last?.at || '');
+      if (dt.length >= 10) return dt.slice(0, 10);
+    }
+  } catch {
+    // ignore malformed timeline
+  }
+  return String(fallback || '').slice(0, 10);
+}
 
-    const [batch, businessSettings] = await Promise.all([
-      db.getMany(
-        [
-          'Projects',
-          'Enquiries',
-          'Window_Documents',
-          'Hardware_Sales',
-          'Hardware_Sale_Items',
-          'Customer_Payments',
-          'Inventory_Master',
-          'Purchases',
-          'Supplier_Payments',
-          'Job_Material_Issues',
-          'Wastage',
-          'Payroll',
-          'Expense_Entries',
-          'Income_Entries',
-          'Piecework_Records',
-          'Customers',
-        ] as const,
-        { forceRefresh }
-      ),
-      db.getBusinessSettings(),
-    ]);
+function diagnosePendingProject(
+  p: Record<string, string>,
+  today: string,
+  daysWaiting: number,
+  balanceDue: number
+): { reason: string; urgency: 'high' | 'medium' | 'normal'; category: string } {
+  const stage = String(p.stage || '').trim();
+  const sl = stage.toLowerCase();
+  const note = String(p.notes || '').trim();
+  const measDate = String(p.measurement_date || '').slice(0, 10);
+  const instDate = String(p.installation_date || '').slice(0, 10);
 
-    const projects = batch.Projects;
-    const enquiries = batch.Enquiries;
-    const windowDocs = batch.Window_Documents;
-    const hardwareSales = batch.Hardware_Sales;
-    const hardwareItems = batch.Hardware_Sale_Items;
-    const payments = batch.Customer_Payments;
-    const inventory = batch.Inventory_Master;
-    const purchases = batch.Purchases;
-    const supplierPayments = batch.Supplier_Payments;
-    const issues = batch.Job_Material_Issues;
-    const wastage = batch.Wastage;
-    const payroll = batch.Payroll;
-    const expenses = batch.Expense_Entries;
-    const income = batch.Income_Entries;
-    const piecework = batch.Piecework_Records;
-    const customers = batch.Customers;
+  let baseReason = '';
+  let urgency: 'high' | 'medium' | 'normal' = daysWaiting >= 7 ? 'high' : daysWaiting >= 3 ? 'medium' : 'normal';
+  let category = 'In Progress';
 
-    const activeProjects = projects.filter((p) => p.status !== 'DELETED');
-    const activeProjectIds = new Set(activeProjects.map((p) => p.id));
-    const activeDocs = windowDocs.filter(
-      (d) => d.doc_status !== 'CANCELLED' && (!d.project_id || activeProjectIds.has(d.project_id))
-    );
-    const activeHwSales = hardwareSales.filter((s) => s.status !== 'CANCELLED');
-    const activeHwSaleIds = new Set(activeHwSales.map((s) => s.id));
-    const activePayments = payments.filter((p) => {
-      if (p.status === 'REVERSED') return false;
-      if (p.source_type === 'WINDOW_PROJECT' && p.project_id && !activeProjectIds.has(p.project_id)) {
-        return false;
-      }
-      if (p.source_type === 'HARDWARE_SALE' && p.hardware_sale_id && !activeHwSaleIds.has(p.hardware_sale_id)) {
-        return false;
-      }
-      return true;
-    });
-    const activePaymentIds = new Set(activePayments.map((p) => p.id));
-    const activePurchases = purchases.filter((p) => p.status !== 'CANCELLED');
-    const activeSupPays = supplierPayments.filter((p) => p.status !== 'REVERSED');
-    const activeExpenses = expenses.filter(
-      (e) => e.status !== 'REVERSED' && (!e.project_id || activeProjectIds.has(e.project_id))
-    );
-    const activeIncome = income.filter((i) => {
-      if (i.status === 'REVERSED') return false;
-      if (i.source_type === 'CUSTOMER_PAYMENT' && i.source_id && !activePaymentIds.has(i.source_id)) {
-        return false;
-      }
-      return true;
-    });
+  if (sl.includes('measurement') && (sl.includes('pending') || sl.includes('scheduled')) || sl.includes('confirmed')) {
+    category = 'Measurement';
+    if (measDate && measDate < today) {
+      baseReason = `Site measurement overdue since ${measDate}`;
+      urgency = 'high';
+    } else if (measDate === today) {
+      baseReason = 'Site measurement scheduled for today';
+      urgency = 'medium';
+    } else if (measDate) {
+      baseReason = `Measurement scheduled for ${measDate}`;
+    } else {
+      baseReason = 'Waiting to schedule & complete site measurement';
+      if (daysWaiting >= 4) urgency = 'high';
+    }
+  } else if (sl.includes('estimate') || sl.includes('quotation') || sl.includes('quote') || sl.includes('revision')) {
+    category = 'Approval';
+    if (sl.includes('approved')) {
+      baseReason = 'Quote approved — waiting for customer advance payment to begin';
+      if (daysWaiting >= 3) urgency = 'high';
+    } else if (sl.includes('revision')) {
+      baseReason = 'Customer requested quotation revision — revised quote pending';
+      urgency = 'high';
+    } else {
+      baseReason = `Quote sent — awaiting customer approval (${daysWaiting}d)`;
+      if (daysWaiting >= 5) urgency = 'high';
+    }
+  } else if (sl.includes('advance')) {
+    category = 'Production';
+    baseReason = 'Advance received — material procurement & workshop start pending';
+    if (daysWaiting >= 4) urgency = 'high';
+  } else if (sl.includes('material') || sl.includes('procurement')) {
+    category = 'Material';
+    baseReason = 'Waiting for aluminium/uPVC/glass material procurement or issue';
+    if (daysWaiting >= 4) urgency = 'high';
+  } else if (sl.includes('fabrication') || sl.includes('quality')) {
+    category = 'Fabrication';
+    baseReason = sl.includes('completed')
+      ? 'Fabrication done — waiting for quality check & dispatch'
+      : `Workshop fabrication underway (${daysWaiting}d in stage)`;
+    if (daysWaiting >= 10) urgency = 'high';
+  } else if (sl.includes('dispatch') || sl.includes('ready for install') || sl.includes('installation scheduled')) {
+    category = 'Installation';
+    if (instDate && instDate < today) {
+      baseReason = `Installation overdue since ${instDate}`;
+      urgency = 'high';
+    } else if (instDate === today) {
+      baseReason = 'Site installation scheduled for today';
+      urgency = 'medium';
+    } else if (instDate) {
+      baseReason = `Installation scheduled for ${instDate}`;
+    } else {
+      baseReason = 'Ready for dispatch / site installation date to be fixed';
+      if (daysWaiting >= 3) urgency = 'high';
+    }
+  } else if (sl.includes('installation completed') || sl.includes('final bill') || sl.includes('partially paid')) {
+    category = 'Payment';
+    if (balanceDue > 1) {
+      baseReason = `Balance payment of ₹${Math.round(balanceDue).toLocaleString('en-IN')} pending from customer`;
+      urgency = daysWaiting >= 5 || balanceDue >= 25000 ? 'high' : 'medium';
+    } else {
+      baseReason = 'Work installed — generate final bill & close project';
+      urgency = 'medium';
+    }
+  } else if (sl.includes('enquiry') || sl.includes('interested')) {
+    category = 'Enquiry';
+    baseReason = `New lead — customer follow-up pending (${daysWaiting}d)`;
+    if (daysWaiting >= 3) urgency = 'medium';
+  } else if (balanceDue > 1) {
+    category = 'Payment';
+    baseReason = `Balance payment of ₹${Math.round(balanceDue).toLocaleString('en-IN')} still due`;
+    urgency = 'high';
+  } else {
+    baseReason = `Open in "${stage || 'Active'}" for ${daysWaiting} ${daysWaiting === 1 ? 'day' : 'days'}`;
+  }
 
-    // A. Window & Project Sales — combines final B bills plus manually entered project bill amounts (no double-counting)
-    const bBillsInPeriod = activeDocs.filter(
-      (d) => d.doc_type === 'B' && dateMatchesPeriod(d.doc_date, period, refDate)
-    );
-    const eQuotesInPeriod = activeDocs.filter(
-      (d) => (d.doc_type === 'E' || d.doc_type === 'E_REV') && dateMatchesPeriod(d.doc_date, period, refDate)
-    );
-    const feQuotesInPeriod = activeDocs.filter(
-      (d) => d.doc_type === 'FE' && dateMatchesPeriod(d.doc_date, period, refDate)
-    );
+  const reason = note ? `${baseReason} · Note: ${note.slice(0, 90)}` : baseReason;
+  return { reason, urgency, category };
+}
 
-    const projectsWithBDoc = new Set(activeDocs.filter((d) => d.doc_type === 'B' && d.project_id).map((d) => d.project_id));
-    const projectsWithEDoc = new Set(
-      activeDocs.filter((d) => (d.doc_type === 'E' || d.doc_type === 'E_REV') && d.project_id).map((d) => d.project_id)
-    );
-    const projectsWithFEDoc = new Set(activeDocs.filter((d) => d.doc_type === 'FE' && d.project_id).map((d) => d.project_id));
+async function buildDashboardSnapshot(period: string, refDate: string, forceRefresh: boolean) {
+  const [batch, businessSettings] = await Promise.all([
+    db.getMany(
+      [
+        'Projects',
+        'Enquiries',
+        'Window_Documents',
+        'Hardware_Sales',
+        'Hardware_Sale_Items',
+        'Customer_Payments',
+        'Inventory_Master',
+        'Purchases',
+        'Supplier_Payments',
+        'Job_Material_Issues',
+        'Wastage',
+        'Payroll',
+        'Expense_Entries',
+        'Income_Entries',
+        'Piecework_Records',
+        'Customers',
+        'Employees',
+        'Attendance',
+      ] as const,
+      { forceRefresh }
+    ),
+    db.getBusinessSettings(),
+  ]);
 
-    const manualBilledInPeriod = activeProjects.filter(
-      (p) =>
-        !projectsWithBDoc.has(p.id) &&
-        Number(p.final_billed_amount || 0) > 0 &&
-        dateMatchesPeriod(p.updated_at || p.created_at, period, refDate)
-    );
-    const manualQuotedInPeriod = activeProjects.filter(
-      (p) =>
-        !projectsWithEDoc.has(p.id) &&
-        Number(p.quoted_amount || 0) > 0 &&
-        dateMatchesPeriod(p.updated_at || p.created_at, period, refDate)
-    );
-    const manualApprovedInPeriod = activeProjects.filter(
-      (p) =>
-        !projectsWithFEDoc.has(p.id) &&
-        Number(p.approved_amount || 0) > 0 &&
-        dateMatchesPeriod(p.updated_at || p.created_at, period, refDate)
-    );
+  const projects = batch.Projects;
+  const enquiries = batch.Enquiries;
+  const windowDocs = batch.Window_Documents;
+  const hardwareSales = batch.Hardware_Sales;
+  const hardwareItems = batch.Hardware_Sale_Items;
+  const payments = batch.Customer_Payments;
+  const inventory = batch.Inventory_Master;
+  const purchases = batch.Purchases;
+  const supplierPayments = batch.Supplier_Payments;
+  const issues = batch.Job_Material_Issues;
+  const wastage = batch.Wastage;
+  const payroll = batch.Payroll;
+  const expenses = batch.Expense_Entries;
+  const income = batch.Income_Entries;
+  const piecework = batch.Piecework_Records;
+  const customers = batch.Customers;
+  const employees = batch.Employees;
+  const attendance = batch.Attendance;
 
-    const manualBilledSum = manualBilledInPeriod.reduce((s, p) => s + (Number(p.final_billed_amount) || 0), 0);
-    const windowSalesInclGst = bBillsInPeriod.reduce((s, d) => s + (Number(d.grand_total) || 0), 0) + manualBilledSum;
-    const windowSalesExclGst = bBillsInPeriod.reduce((s, d) => s + (Number(d.taxable_value) || 0), 0) + manualBilledSum;
-    const windowGstCollected = bBillsInPeriod.reduce(
-      (s, d) => s + (Number(d.cgst) || 0) + (Number(d.sgst) || 0) + (Number(d.igst) || 0),
-      0
-    );
+  const activeProjects = projects.filter((p) => p.status !== 'DELETED');
+  const activeProjectIds = new Set(activeProjects.map((p) => p.id));
+  const activeDocs = windowDocs.filter(
+    (d) => d.doc_status !== 'CANCELLED' && (!d.project_id || activeProjectIds.has(d.project_id))
+  );
+  const activeHwSales = hardwareSales.filter((s) => s.status !== 'CANCELLED');
+  const activeHwSaleIds = new Set(activeHwSales.map((s) => s.id));
+  const activePayments = payments.filter((p) => {
+    if (p.status === 'REVERSED') return false;
+    if (p.source_type === 'WINDOW_PROJECT' && p.project_id && !activeProjectIds.has(p.project_id)) {
+      return false;
+    }
+    if (p.source_type === 'HARDWARE_SALE' && p.hardware_sale_id && !activeHwSaleIds.has(p.hardware_sale_id)) {
+      return false;
+    }
+    return true;
+  });
+  const activePaymentIds = new Set(activePayments.map((p) => p.id));
+  const activePurchases = purchases.filter((p) => p.status !== 'CANCELLED');
+  const activeSupPays = supplierPayments.filter((p) => p.status !== 'REVERSED');
+  const activeExpenses = expenses.filter(
+    (e) => e.status !== 'REVERSED' && (!e.project_id || activeProjectIds.has(e.project_id))
+  );
+  const activeIncome = income.filter((i) => {
+    if (i.status === 'REVERSED') return false;
+    if (i.source_type === 'CUSTOMER_PAYMENT' && i.source_id && !activePaymentIds.has(i.source_id)) {
+      return false;
+    }
+    return true;
+  });
 
-    // B. Hardware Sales — strictly from active Hardware_Sales invoices
-    const hwInPeriod = activeHwSales.filter((s) => dateMatchesPeriod(s.sale_date, period, refDate));
-    const hardwareSalesInclGst = hwInPeriod.reduce((s, h) => s + (Number(h.grand_total) || 0), 0);
-    const hardwareSalesExclGst = hwInPeriod.reduce((s, h) => s + (Number(h.taxable_amount) || 0), 0);
-    const hardwareGstCollected = hwInPeriod.reduce(
-      (s, h) => s + (Number(h.cgst) || 0) + (Number(h.sgst) || 0) + (Number(h.igst) || 0),
-      0
-    );
+  const payrollNos = new Set(payroll.map((p) => p.payroll_no).filter(Boolean));
+  const isUnlinkedWageExpense = (e: Record<string, string>) => {
+    if (e.category !== 'Employee wages') return false;
+    if ((e.notes || '').includes('[PAYROLL_ID:')) return false;
+    if (e.reference_no && payrollNos.has(e.reference_no)) return false;
+    return true;
+  };
+  const isNonOpeningPurchase = (p: Record<string, string>) =>
+    String(p.invoice_no || '').trim().toLowerCase() !== 'brought forward';
 
-    // 4 stages of window project value (active pipeline / period)
-    const quotedValue =
-      eQuotesInPeriod.reduce((s, d) => s + (Number(d.grand_total) || 0), 0) +
-      manualQuotedInPeriod.reduce((s, p) => s + (Number(p.quoted_amount) || 0), 0);
-    const approvedValue =
-      feQuotesInPeriod.reduce((s, d) => s + (Number(d.grand_total) || 0), 0) +
-      manualApprovedInPeriod.reduce((s, p) => s + (Number(p.approved_amount) || 0), 0);
-    const finalBilledValue = windowSalesInclGst;
-    const windowCollectionsInPeriod = activePayments
-      .filter((p) => p.source_type === 'WINDOW_PROJECT' && dateMatchesPeriod(p.payment_date, period, refDate))
-      .reduce((s, p) => s + (Number(p.amount) || 0), 0);
-    const hardwareCollectionsInPeriod = activePayments
-      .filter((p) => p.source_type === 'HARDWARE_SALE' && dateMatchesPeriod(p.payment_date, period, refDate))
-      .reduce((s, p) => s + (Number(p.amount) || 0), 0);
-    const otherIncomeInPeriod = activeIncome
-      .filter((i) => i.source_type === 'MANUAL' && dateMatchesPeriod(i.entry_date, period, refDate))
-      .reduce((s, i) => s + (Number(i.amount) || 0), 0);
+  // A. Window & Project Sales — combines final B bills plus manually entered project bill amounts (no double-counting)
+  const bBillsInPeriod = activeDocs.filter(
+    (d) => d.doc_type === 'B' && dateMatchesPeriod(d.doc_date, period, refDate)
+  );
+  const eQuotesInPeriod = activeDocs.filter(
+    (d) => (d.doc_type === 'E' || d.doc_type === 'E_REV') && dateMatchesPeriod(d.doc_date, period, refDate)
+  );
+  const feQuotesInPeriod = activeDocs.filter(
+    (d) => d.doc_type === 'FE' && dateMatchesPeriod(d.doc_date, period, refDate)
+  );
 
-    // Monthly & Yearly sales benchmarks (excl. GST for revenue discipline)
-    const currentMonth = refDate.slice(0, 7);
-    const currentYear = refDate.slice(0, 4);
-    const monthlyWindowSales =
-      activeDocs
-        .filter((d) => d.doc_type === 'B' && (d.doc_date || '').startsWith(currentMonth))
-        .reduce((s, d) => s + (Number(d.taxable_value) || 0), 0) +
-      activeProjects
-        .filter(
-          (p) =>
-            !projectsWithBDoc.has(p.id) &&
-            Number(p.final_billed_amount || 0) > 0 &&
-            (p.updated_at || p.created_at || '').startsWith(currentMonth)
-        )
-        .reduce((s, p) => s + (Number(p.final_billed_amount) || 0), 0);
-    const monthlyHwSales = activeHwSales
-      .filter((h) => (h.sale_date || '').startsWith(currentMonth))
-      .reduce((s, h) => s + (Number(h.taxable_amount) || 0), 0);
-    const yearlyWindowSales =
-      activeDocs
-        .filter((d) => d.doc_type === 'B' && (d.doc_date || '').startsWith(currentYear))
-        .reduce((s, d) => s + (Number(d.taxable_value) || 0), 0) +
-      activeProjects
-        .filter(
-          (p) =>
-            !projectsWithBDoc.has(p.id) &&
-            Number(p.final_billed_amount || 0) > 0 &&
-            (p.updated_at || p.created_at || '').startsWith(currentYear)
-        )
-        .reduce((s, p) => s + (Number(p.final_billed_amount) || 0), 0);
-    const yearlyHwSales = activeHwSales
-      .filter((h) => (h.sale_date || '').startsWith(currentYear))
-      .reduce((s, h) => s + (Number(h.taxable_amount) || 0), 0);
+  const projectsWithBDoc = new Set(activeDocs.filter((d) => d.doc_type === 'B' && d.project_id).map((d) => d.project_id));
+  const projectsWithEDoc = new Set(
+    activeDocs.filter((d) => (d.doc_type === 'E' || d.doc_type === 'E_REV') && d.project_id).map((d) => d.project_id)
+  );
+  const projectsWithFEDoc = new Set(activeDocs.filter((d) => d.doc_type === 'FE' && d.project_id).map((d) => d.project_id));
 
-    // Outstanding balances (always cumulative across all open bills)
-    const windowOutstanding = activeProjects.reduce((s, p) => {
-      const due = Math.max(0, (Number(p.final_billed_amount) || 0) - (Number(p.collected_amount) || 0));
-      return s + due;
+  const manualBilledInPeriod = activeProjects.filter(
+    (p) =>
+      !projectsWithBDoc.has(p.id) &&
+      Number(p.final_billed_amount || 0) > 0 &&
+      dateMatchesPeriod(p.updated_at || p.created_at, period, refDate)
+  );
+  const manualQuotedInPeriod = activeProjects.filter(
+    (p) =>
+      !projectsWithEDoc.has(p.id) &&
+      Number(p.quoted_amount || 0) > 0 &&
+      dateMatchesPeriod(p.updated_at || p.created_at, period, refDate)
+  );
+  const manualApprovedInPeriod = activeProjects.filter(
+    (p) =>
+      !projectsWithFEDoc.has(p.id) &&
+      Number(p.approved_amount || 0) > 0 &&
+      dateMatchesPeriod(p.updated_at || p.created_at, period, refDate)
+  );
+
+  const manualBilledSum = manualBilledInPeriod.reduce((s, p) => s + (Number(p.final_billed_amount) || 0), 0);
+  const windowSalesInclGst = bBillsInPeriod.reduce((s, d) => s + (Number(d.grand_total) || 0), 0) + manualBilledSum;
+  const windowSalesExclGst = bBillsInPeriod.reduce((s, d) => s + (Number(d.taxable_value) || 0), 0) + manualBilledSum;
+  const windowGstCollected = bBillsInPeriod.reduce(
+    (s, d) => s + (Number(d.cgst) || 0) + (Number(d.sgst) || 0) + (Number(d.igst) || 0),
+    0
+  );
+
+  // B. Hardware Sales — strictly from active Hardware_Sales invoices
+  const hwInPeriod = activeHwSales.filter((s) => dateMatchesPeriod(s.sale_date, period, refDate));
+  const hardwareSalesInclGst = hwInPeriod.reduce((s, h) => s + (Number(h.grand_total) || 0), 0);
+  const hardwareSalesExclGst = hwInPeriod.reduce((s, h) => s + (Number(h.taxable_amount) || 0), 0);
+  const hardwareGstCollected = hwInPeriod.reduce(
+    (s, h) => s + (Number(h.cgst) || 0) + (Number(h.sgst) || 0) + (Number(h.igst) || 0),
+    0
+  );
+
+  // 4 stages of window project value
+  const quotedValue =
+    eQuotesInPeriod.reduce((s, d) => s + (Number(d.grand_total) || 0), 0) +
+    manualQuotedInPeriod.reduce((s, p) => s + (Number(p.quoted_amount) || 0), 0);
+  const approvedValue =
+    feQuotesInPeriod.reduce((s, d) => s + (Number(d.grand_total) || 0), 0) +
+    manualApprovedInPeriod.reduce((s, p) => s + (Number(p.approved_amount) || 0), 0);
+  const finalBilledValue = windowSalesInclGst;
+  const windowCollectionsInPeriod = activePayments
+    .filter((p) => p.source_type === 'WINDOW_PROJECT' && dateMatchesPeriod(p.payment_date, period, refDate))
+    .reduce((s, p) => s + (Number(p.amount) || 0), 0);
+  const hardwareCollectionsInPeriod = activePayments
+    .filter((p) => p.source_type === 'HARDWARE_SALE' && dateMatchesPeriod(p.payment_date, period, refDate))
+    .reduce((s, p) => s + (Number(p.amount) || 0), 0);
+  const otherIncomeInPeriod = activeIncome
+    .filter((i) => i.source_type === 'MANUAL' && dateMatchesPeriod(i.entry_date, period, refDate))
+    .reduce((s, i) => s + (Number(i.amount) || 0), 0);
+
+  // Monthly & Yearly sales benchmarks
+  const currentMonth = refDate.slice(0, 7);
+  const currentYear = refDate.slice(0, 4);
+  const monthlyWindowSales =
+    activeDocs
+      .filter((d) => d.doc_type === 'B' && (d.doc_date || '').startsWith(currentMonth))
+      .reduce((s, d) => s + (Number(d.taxable_value) || 0), 0) +
+    activeProjects
+      .filter(
+        (p) =>
+          !projectsWithBDoc.has(p.id) &&
+          Number(p.final_billed_amount || 0) > 0 &&
+          (p.updated_at || p.created_at || '').startsWith(currentMonth)
+      )
+      .reduce((s, p) => s + (Number(p.final_billed_amount) || 0), 0);
+  const monthlyHwSales = activeHwSales
+    .filter((h) => (h.sale_date || '').startsWith(currentMonth))
+    .reduce((s, h) => s + (Number(h.taxable_amount) || 0), 0);
+  const yearlyWindowSales =
+    activeDocs
+      .filter((d) => d.doc_type === 'B' && (d.doc_date || '').startsWith(currentYear))
+      .reduce((s, d) => s + (Number(d.taxable_value) || 0), 0) +
+    activeProjects
+      .filter(
+        (p) =>
+          !projectsWithBDoc.has(p.id) &&
+          Number(p.final_billed_amount || 0) > 0 &&
+          (p.updated_at || p.created_at || '').startsWith(currentYear)
+      )
+      .reduce((s, p) => s + (Number(p.final_billed_amount) || 0), 0);
+  const yearlyHwSales = activeHwSales
+    .filter((h) => (h.sale_date || '').startsWith(currentYear))
+    .reduce((s, h) => s + (Number(h.taxable_amount) || 0), 0);
+
+  // Outstanding balances (always cumulative across all open bills)
+  const windowOutstanding = activeProjects.reduce((s, p) => {
+    const due = Math.max(0, (Number(p.final_billed_amount) || 0) - (Number(p.collected_amount) || 0));
+    return s + due;
+  }, 0);
+  const hardwareOutstanding = activeHwSales.reduce((s, h) => s + Math.max(0, Number(h.outstanding_amount) || 0), 0);
+  const totalCustomerOutstanding = windowOutstanding + hardwareOutstanding;
+
+  const totalSupplierPurchasesAll = activePurchases.reduce((s, p) => s + (Number(p.total_amount) || 0), 0);
+  const totalSupplierPaidAll = activeSupPays.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+  const supplierOutstanding = Math.max(0, totalSupplierPurchasesAll - totalSupplierPaidAll);
+
+  const totalPieceworkDueAll = piecework.reduce((s, pw) => s + (Number(pw.amount) || 0), 0);
+  const totalPayrollPaidAll = payroll.reduce((s, p) => s + (Number(p.net_salary) || Number(p.gross_earnings) || 0), 0);
+  const workerPayables = Math.max(0, totalPieceworkDueAll - totalPayrollPaidAll);
+
+  // ALL Costs & Expenses in period (no double-counting, cuts material + wages + operating expenses)
+  const materialPurchaseCosts = activePurchases
+    .filter((p) => isNonOpeningPurchase(p) && dateMatchesPeriod(p.purchase_date, period, refDate))
+    .reduce((s, p) => s + (Number(p.subtotal) || Number(p.total_amount) || 0), 0);
+
+  const supplierPaymentsInPeriod = activeSupPays
+    .filter((p) => dateMatchesPeriod(p.payment_date, period, refDate))
+    .reduce((s, p) => s + (Number(p.amount) || 0), 0);
+
+  const payrollPayoutsInPeriod = payroll
+    .filter((p) => dateMatchesPeriod(p.payment_date || p.period_end, period, refDate))
+    .reduce((s, p) => s + (Number(p.net_salary) || Number(p.gross_earnings) || 0), 0);
+
+  const unlinkedWageExpensesInPeriod = activeExpenses
+    .filter((e) => isUnlinkedWageExpense(e) && dateMatchesPeriod(e.entry_date, period, refDate))
+    .reduce((s, e) => s + (Number(e.amount) || 0), 0);
+
+  const payrollWagesInPeriod = payrollPayoutsInPeriod + unlinkedWageExpensesInPeriod;
+
+  const operatingExpensesInPeriod = activeExpenses
+    .filter(
+      (e) =>
+        e.category !== 'Employee wages' &&
+        e.is_inventory_purchase !== 'true' &&
+        dateMatchesPeriod(e.entry_date, period, refDate)
+    )
+    .reduce((s, e) => s + (Number(e.amount) || 0), 0);
+
+  const projectMaterialCost = issues
+    .filter((i) => i.status !== 'CANCELLED' && dateMatchesPeriod(i.issue_date, period, refDate))
+    .reduce((s, i) => {
+      const qtyUsed = (Number(i.consumed_qty) || 0) + (Number(i.wasted_qty) || 0) || Number(i.issued_qty) || 0;
+      return s + qtyUsed * (Number(i.unit_cost_snapshot) || 0);
     }, 0);
-    const hardwareOutstanding = activeHwSales.reduce((s, h) => s + Math.max(0, Number(h.outstanding_amount) || 0), 0);
-    const totalCustomerOutstanding = windowOutstanding + hardwareOutstanding;
 
-    const totalSupplierPurchasesAll = activePurchases.reduce((s, p) => s + (Number(p.total_amount) || 0), 0);
-    const totalSupplierPaidAll = activeSupPays.reduce((s, p) => s + (Number(p.amount) || 0), 0);
-    const supplierOutstanding = Math.max(0, totalSupplierPurchasesAll - totalSupplierPaidAll);
+  const hwSaleIdsInPeriod = new Set(hwInPeriod.map((h) => h.id));
+  const hardwareCogs = hardwareItems
+    .filter((it) => hwSaleIdsInPeriod.has(it.sale_id))
+    .reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.cost_snapshot) || 0), 0);
 
-    // Costs & Expenses in period
-    const materialPurchaseCosts = activePurchases
-      .filter((p) => dateMatchesPeriod(p.purchase_date, period, refDate))
-      .reduce((s, p) => s + (Number(p.subtotal) || 0), 0);
+  const totalRevenueExclGst = windowSalesExclGst + hardwareSalesExclGst;
+  const totalMaterialConsumedCost = projectMaterialCost + hardwareCogs;
+  const materialCostCut = materialPurchaseCosts > 0 ? materialPurchaseCosts : totalMaterialConsumedCost;
+  const totalCostsCut = materialCostCut + payrollWagesInPeriod + operatingExpensesInPeriod;
+  const estimatedGrossProfit = totalRevenueExclGst - materialCostCut;
+  const estimatedNetProfit = totalRevenueExclGst + otherIncomeInPeriod - totalCostsCut;
+  const totalCustomerCollectionsInPeriod = windowCollectionsInPeriod + hardwareCollectionsInPeriod;
+  const netCashFlow =
+    totalCustomerCollectionsInPeriod +
+    otherIncomeInPeriod -
+    (supplierPaymentsInPeriod + payrollWagesInPeriod + operatingExpensesInPeriod);
 
-    const payrollWagesInPeriod = payroll
-      .filter((p) => dateMatchesPeriod(p.payment_date || p.period_end, period, refDate))
-      .reduce((s, p) => s + (Number(p.gross_earnings) || 0), 0);
+  // Expense breakdown by category for AI Advisor
+  const expCatMap = new Map<string, number>();
+  for (const e of activeExpenses) {
+    if (e.is_inventory_purchase === 'true' || !dateMatchesPeriod(e.entry_date, period, refDate)) continue;
+    const cat = e.category || 'General';
+    expCatMap.set(cat, (expCatMap.get(cat) || 0) + (Number(e.amount) || 0));
+  }
+  const expenseCategories = Array.from(expCatMap.entries())
+    .map(([category, amount]) => ({ category, amount: Number(amount.toFixed(2)) }))
+    .sort((a, b) => b.amount - a.amount)
+    .slice(0, 8);
 
-    const operatingExpensesInPeriod = activeExpenses
+  // Enabled workflow stage counts strictly matching Settings -> Workflow Stages
+  const enabledStages = (businessSettings.projectStages || [])
+    .filter((st) => st.active)
+    .sort((a, b) => a.order - b.order);
+  const stageCounts = enabledStages.map((st) => ({
+    id: st.id,
+    name: st.name,
+    order: st.order,
+    count: activeProjects.filter((p) => p.stage === st.name).length,
+  }));
+
+  const operational = {
+    newEnquiries: enquiries.filter((e) => e.status !== 'DELETED' && e.confirmation_status === 'Pending Review').length,
+    awaitingConfirmation: activeProjects.filter((p) =>
+      ['New Enquiry', 'Rough Estimate Given', 'Customer Interested'].includes(p.stage)
+    ).length,
+    measurementsPending: activeProjects.filter((p) =>
+      ['Customer Confirmed', 'Measurement Pending', 'Measurement Scheduled'].includes(p.stage)
+    ).length,
+    quotationsAwaitingApproval: activeProjects.filter((p) =>
+      ['First Quotation Sent', 'Revision Requested', 'Revised Quotation Sent'].includes(p.stage)
+    ).length,
+    advancesPending: activeProjects.filter((p) => p.stage === 'Final Quotation Approved').length,
+    fabricationInProgress: activeProjects.filter((p) =>
+      ['Material Procurement', 'Material Issued', 'Fabrication in Progress'].includes(p.stage)
+    ).length,
+    installationPending: activeProjects.filter((p) =>
+      ['Fabrication Completed', 'Quality Checking', 'Ready for Installation', 'Installation Scheduled'].includes(p.stage)
+    ).length,
+    finalBillsPending: activeProjects.filter((p) => p.stage === 'Installation Completed').length,
+    outstandingPaymentsCount:
+      activeProjects.filter((p) => Number(p.final_billed_amount || 0) - Number(p.collected_amount || 0) > 0.01).length +
+      activeHwSales.filter((h) => Number(h.outstanding_amount || 0) > 0.01).length,
+    stageCounts,
+  };
+
+  // Inventory snapshot
+  const activeInventory = inventory.filter((i) => i.active !== 'false');
+  const lowStockItems = activeInventory.filter(
+    (i) => Number(i.available_stock || 0) > 0 && Number(i.available_stock || 0) <= Number(i.minimum_stock || 0)
+  );
+  const outOfStockItems = activeInventory.filter((i) => Number(i.available_stock || 0) <= 0);
+  const totalStockQty = activeInventory.reduce((s, i) => s + (Number(i.available_stock) || 0), 0);
+  const inventoryPurchaseValue = activeInventory.reduce(
+    (s, i) => s + (Number(i.available_stock) || 0) * (Number(i.cost_price) || 0),
+    0
+  );
+  const monthlyWastage = wastage
+    .filter((w) => (w.wastage_date || '').startsWith(currentMonth))
+    .reduce((s, w) => s + (Number(w.estimated_cost) || 0), 0);
+
+  // 6-month trend for charts (includes manual window bills, ALL costs, and Net Profit)
+  const monthlySeries: Array<{
+    month: string;
+    windowSales: number;
+    hardwareSales: number;
+    collections: number;
+    expenses: number;
+    netProfit: number;
+  }> = [];
+  const base = new Date(refDate + 'T00:00:00');
+  for (let i = 5; i >= 0; i--) {
+    const dt = new Date(base.getFullYear(), base.getMonth() - i, 1);
+    const ym = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+    const label = dt.toLocaleString('en-IN', { month: 'short', year: '2-digit' });
+    const wVal =
+      activeDocs
+        .filter((d) => d.doc_type === 'B' && (d.doc_date || '').startsWith(ym))
+        .reduce((s, d) => s + (Number(d.taxable_value) || 0), 0) +
+      activeProjects
+        .filter(
+          (p) =>
+            !projectsWithBDoc.has(p.id) &&
+            Number(p.final_billed_amount || 0) > 0 &&
+            (p.updated_at || p.created_at || '').startsWith(ym)
+        )
+        .reduce((s, p) => s + (Number(p.final_billed_amount) || 0), 0);
+    const hVal = activeHwSales
+      .filter((h) => (h.sale_date || '').startsWith(ym))
+      .reduce((s, h) => s + (Number(h.taxable_amount) || 0), 0);
+    const otherIncMonth = activeIncome
+      .filter((inc) => inc.source_type === 'MANUAL' && (inc.entry_date || '').startsWith(ym))
+      .reduce((s, inc) => s + (Number(inc.amount) || 0), 0);
+    const cVal = activePayments
+      .filter((p) => (p.payment_date || '').startsWith(ym))
+      .reduce((s, p) => s + (Number(p.amount) || 0), 0);
+
+    const matPurchMonth = activePurchases
+      .filter((p) => isNonOpeningPurchase(p) && (p.purchase_date || '').startsWith(ym))
+      .reduce((s, p) => s + (Number(p.subtotal) || Number(p.total_amount) || 0), 0);
+    const wagesMonth =
+      payroll
+        .filter((p) => (p.payment_date || p.period_end || '').startsWith(ym))
+        .reduce((s, p) => s + (Number(p.net_salary) || Number(p.gross_earnings) || 0), 0) +
+      activeExpenses
+        .filter((e) => isUnlinkedWageExpense(e) && (e.entry_date || '').startsWith(ym))
+        .reduce((s, e) => s + (Number(e.amount) || 0), 0);
+    const opExMonth = activeExpenses
       .filter(
         (e) =>
           e.category !== 'Employee wages' &&
           e.is_inventory_purchase !== 'true' &&
-          dateMatchesPeriod(e.entry_date, period, refDate)
+          (e.entry_date || '').startsWith(ym)
       )
       .reduce((s, e) => s + (Number(e.amount) || 0), 0);
 
-    // Consumed material cost (project material consumed + wasted + hardware COGS)
-    const projectMaterialCost = issues
-      .filter((i) => i.status !== 'CANCELLED' && dateMatchesPeriod(i.issue_date, period, refDate))
-      .reduce((s, i) => {
-        const qtyUsed = (Number(i.consumed_qty) || 0) + (Number(i.wasted_qty) || 0) || Number(i.issued_qty) || 0;
-        return s + qtyUsed * (Number(i.unit_cost_snapshot) || 0);
-      }, 0);
+    const totalMonthCosts = matPurchMonth + wagesMonth + opExMonth;
+    const monthProfit = wVal + hVal + otherIncMonth - totalMonthCosts;
 
-    const hwSaleIdsInPeriod = new Set(hwInPeriod.map((h) => h.id));
-    const hardwareCogs = hardwareItems
-      .filter((it) => hwSaleIdsInPeriod.has(it.sale_id))
-      .reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.cost_snapshot) || 0), 0);
+    monthlySeries.push({
+      month: label,
+      windowSales: Number(wVal.toFixed(2)),
+      hardwareSales: Number(hVal.toFixed(2)),
+      collections: Number(cVal.toFixed(2)),
+      expenses: Number(totalMonthCosts.toFixed(2)),
+      netProfit: Number(monthProfit.toFixed(2)),
+    });
+  }
 
-    const totalRevenueExclGst = windowSalesExclGst + hardwareSalesExclGst;
-    const totalMaterialConsumedCost = projectMaterialCost + hardwareCogs;
-    const estimatedGrossProfit = totalRevenueExclGst - totalMaterialConsumedCost;
-    const estimatedNetProfit = estimatedGrossProfit - payrollWagesInPeriod - operatingExpensesInPeriod;
+  // Daily Operations: Today's Active Work + Pending Projects with Clear Reasons
+  const custMap = new Map(customers.map((c) => [c.id, c.name]));
+  const empMap = new Map(employees.map((e) => [e.id, e.name]));
+  const today = todayISO();
 
-    // Enabled workflow stage counts strictly matching Settings -> Workflow Stages
-    const enabledStages = (businessSettings.projectStages || [])
-      .filter((st) => st.active)
-      .sort((a, b) => a.order - b.order);
-    const stageCounts = enabledStages.map((st) => ({
-      id: st.id,
-      name: st.name,
-      order: st.order,
-      count: activeProjects.filter((p) => p.stage === st.name).length,
-    }));
+  const regularStaff = employees.filter(
+    (e) => e.active !== 'false' && e.payroll_frequency !== 'PieceworkOnly'
+  );
+  const todayAttRows = attendance.filter((a) => (a.attendance_date || '').slice(0, 10) === today);
+  const presentNames = todayAttRows
+    .filter((a) => a.status === 'Present' || a.status === 'Half Day')
+    .map((a) => empMap.get(a.employee_id) || 'Staff');
+  const attendanceToday = {
+    totalStaff: regularStaff.length,
+    presentCount: todayAttRows.filter((a) => a.status === 'Present').length,
+    halfDayCount: todayAttRows.filter((a) => a.status === 'Half Day').length,
+    absentCount: todayAttRows.filter((a) => a.status === 'Absent').length,
+    presentNames: presentNames.slice(0, 10),
+  };
 
-    // Operational pipeline counts
-    const operational = {
-      newEnquiries: enquiries.filter((e) => e.status !== 'DELETED' && e.confirmation_status === 'Pending Review').length,
-      awaitingConfirmation: activeProjects.filter((p) =>
-        ['New Enquiry', 'Rough Estimate Given', 'Customer Interested'].includes(p.stage)
-      ).length,
-      measurementsPending: activeProjects.filter((p) =>
-        ['Customer Confirmed', 'Measurement Pending', 'Measurement Scheduled'].includes(p.stage)
-      ).length,
-      quotationsAwaitingApproval: activeProjects.filter((p) =>
-        ['First Quotation Sent', 'Revision Requested', 'Revised Quotation Sent'].includes(p.stage)
-      ).length,
-      advancesPending: activeProjects.filter((p) => p.stage === 'Final Quotation Approved').length,
-      fabricationInProgress: activeProjects.filter((p) =>
-        ['Material Procurement', 'Material Issued', 'Fabrication in Progress'].includes(p.stage)
-      ).length,
-      installationPending: activeProjects.filter((p) =>
-        ['Fabrication Completed', 'Quality Checking', 'Ready for Installation', 'Installation Scheduled'].includes(p.stage)
-      ).length,
-      finalBillsPending: activeProjects.filter((p) => p.stage === 'Installation Completed').length,
-      outstandingPaymentsCount:
-        activeProjects.filter((p) => Number(p.final_billed_amount || 0) - Number(p.collected_amount || 0) > 0.01).length +
-        activeHwSales.filter((h) => Number(h.outstanding_amount || 0) > 0.01).length,
-      stageCounts,
-    };
+  const todayWorkItems: Array<{
+    id: string;
+    type: 'Measurement' | 'Installation' | 'Fabrication' | 'Piecework' | 'Active Job';
+    title: string;
+    subtitle: string;
+    stage: string;
+    targetTab: string;
+    targetFilter?: string;
+  }> = [];
 
-    // Inventory snapshot
-    const activeInventory = inventory.filter((i) => i.active !== 'false');
-    const lowStockItems = activeInventory.filter(
-      (i) => Number(i.available_stock || 0) > 0 && Number(i.available_stock || 0) <= Number(i.minimum_stock || 0)
-    );
-    const outOfStockItems = activeInventory.filter((i) => Number(i.available_stock || 0) <= 0);
-    const totalStockQty = activeInventory.reduce((s, i) => s + (Number(i.available_stock) || 0), 0);
-    const inventoryPurchaseValue = activeInventory.reduce(
-      (s, i) => s + (Number(i.available_stock) || 0) * (Number(i.cost_price) || 0),
-      0
-    );
-    const monthlyWastage = wastage
-      .filter((w) => (w.wastage_date || '').startsWith(currentMonth))
-      .reduce((s, w) => s + (Number(w.estimated_cost) || 0), 0);
+  for (const p of activeProjects) {
+    const cName = custMap.get(p.customer_id) || 'Customer';
+    const sl = String(p.stage || '').toLowerCase();
+    const measDate = String(p.measurement_date || '').slice(0, 10);
+    const instDate = String(p.installation_date || '').slice(0, 10);
 
-    // 6-month trend for charts
-    const monthlySeries: Array<{ month: string; windowSales: number; hardwareSales: number; collections: number; expenses: number }> = [];
-    const base = new Date(refDate + 'T00:00:00');
-    for (let i = 5; i >= 0; i--) {
-      const dt = new Date(base.getFullYear(), base.getMonth() - i, 1);
-      const ym = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
-      const label = dt.toLocaleString('en-IN', { month: 'short', year: '2-digit' });
-      const wVal = activeDocs
-        .filter((d) => d.doc_type === 'B' && (d.doc_date || '').startsWith(ym))
-        .reduce((s, d) => s + (Number(d.taxable_value) || 0), 0);
-      const hVal = activeHwSales
-        .filter((h) => (h.sale_date || '').startsWith(ym))
-        .reduce((s, h) => s + (Number(h.taxable_amount) || 0), 0);
-      const cVal = activePayments
-        .filter((p) => (p.payment_date || '').startsWith(ym))
-        .reduce((s, p) => s + (Number(p.amount) || 0), 0);
-      const eVal = activeExpenses
-        .filter((e) => (e.entry_date || '').startsWith(ym))
-        .reduce((s, e) => s + (Number(e.amount) || 0), 0);
-      monthlySeries.push({
-        month: label,
-        windowSales: Number(wVal.toFixed(2)),
-        hardwareSales: Number(hVal.toFixed(2)),
-        collections: Number(cVal.toFixed(2)),
-        expenses: Number(eVal.toFixed(2)),
+    if (measDate === today) {
+      todayWorkItems.push({
+        id: `meas_${p.id}`,
+        type: 'Measurement',
+        title: `${p.project_ref || 'Project'} · ${cName}`,
+        subtitle: `${p.title}${p.area ? ` (${p.area})` : ''} — Scheduled for measurement today`,
+        stage: p.stage,
+        targetTab: 'clients-projects',
+        targetFilter: p.stage,
+      });
+    } else if (instDate === today) {
+      todayWorkItems.push({
+        id: `inst_${p.id}`,
+        type: 'Installation',
+        title: `${p.project_ref || 'Project'} · ${cName}`,
+        subtitle: `${p.title}${p.area ? ` (${p.area})` : ''} — Scheduled for installation today`,
+        stage: p.stage,
+        targetTab: 'clients-projects',
+        targetFilter: p.stage,
+      });
+    } else if (
+      sl.includes('fabrication') ||
+      sl.includes('ready for install') ||
+      sl.includes('installation scheduled') ||
+      sl.includes('material issued') ||
+      sl.includes('quality') ||
+      sl.includes('dispatch') ||
+      sl.includes('fitting')
+    ) {
+      todayWorkItems.push({
+        id: `active_${p.id}`,
+        type: sl.includes('install') || sl.includes('dispatch') ? 'Installation' : 'Fabrication',
+        title: `${p.project_ref || 'Project'} · ${cName}`,
+        subtitle: `${p.title}${p.area ? ` · ${p.area}` : ''}${p.notes ? ` · ${p.notes.slice(0, 60)}` : ''}`,
+        stage: p.stage,
+        targetTab: 'clients-projects',
+        targetFilter: p.stage,
       });
     }
+  }
 
-    // Project-wise estimated profitability for Reports
-    const custMap = new Map(customers.map((c) => [c.id, c.name]));
-    const projectProfitability = activeProjects.map((p) => {
-      const pBills = activeDocs.filter((d) => d.project_id === p.id && d.doc_type === 'B');
-      const salesExclGst = pBills.reduce((s, b) => s + (Number(b.taxable_value) || 0), 0);
-      const pIssues = issues.filter((i) => i.project_id === p.id && i.status !== 'CANCELLED');
-      const matCost = pIssues.reduce((s, i) => {
-        const qty = (Number(i.consumed_qty) || 0) + (Number(i.wasted_qty) || 0) || Number(i.issued_qty) || 0;
-        return s + qty * (Number(i.unit_cost_snapshot) || 0);
-      }, 0);
-      const directLabour = piecework
-        .filter((pw) => pw.project_id === p.id)
-        .reduce((s, pw) => s + (Number(pw.amount) || 0), 0);
-      const otherProjCost = activeExpenses
-        .filter((e) => e.project_id === p.id)
-        .reduce((s, e) => s + (Number(e.amount) || 0), 0);
-      const missingCostData = pIssues.length === 0 || pIssues.some((i) => Number(i.unit_cost_snapshot || 0) <= 0);
+  for (const pw of piecework) {
+    if ((pw.work_date || '').slice(0, 10) === today) {
+      const worker = empMap.get(pw.employee_id) || 'Worker';
+      const sqft = Number(pw.completed_sqft || 0);
+      todayWorkItems.push({
+        id: `pw_${pw.id}`,
+        type: 'Piecework',
+        title: `${worker} · ${pw.description || 'Site Work'}`,
+        subtitle: `${sqft > 0 ? `${sqft} sq.ft · ` : ''}₹${Math.round(Number(pw.amount || 0)).toLocaleString('en-IN')} logged today`,
+        stage: 'Logged Today',
+        targetTab: 'payroll',
+      });
+    }
+  }
+
+  const closedStages = new Set(['completed', 'cancelled / lost', 'cancelled', 'lost']);
+  const pendingProjects = activeProjects
+    .map((p) => {
+      const balanceDue = Math.max(0, (Number(p.final_billed_amount) || 0) - (Number(p.collected_amount) || 0));
+      const sl = String(p.stage || '').trim().toLowerCase();
+      const isClosed = closedStages.has(sl) || (sl === 'fully paid' && balanceDue <= 1);
+      if (isClosed) return null;
+      const lastDate = getLatestTimelineDate(p.timeline_json, p.updated_at || p.created_at);
+      const daysWaiting = diffDaysISO(lastDate, today);
+      const diag = diagnosePendingProject(p, today, daysWaiting, balanceDue);
       return {
-        project_id: p.id,
-        project_ref: p.project_ref,
-        title: p.title,
-        customer_name: custMap.get(p.customer_id) || 'Unknown',
-        stage: p.stage,
-        sales_excl_gst: Number(salesExclGst.toFixed(2)),
-        material_cost: Number(matCost.toFixed(2)),
-        direct_labour: Number(directLabour.toFixed(2)),
-        other_project_costs: Number(otherProjCost.toFixed(2)),
-        estimated_profit: Number((salesExclGst - matCost - directLabour - otherProjCost).toFixed(2)),
-        cost_status: salesExclGst === 0 ? 'Unbilled' : missingCostData ? 'Estimated (Incomplete Cost Data)' : 'Calculated',
+        id: p.id,
+        projectRef: p.project_ref || '',
+        customerName: custMap.get(p.customer_id) || 'Unknown Customer',
+        title: p.title || 'Untitled Project',
+        area: p.area || '',
+        stage: p.stage || 'Open',
+        daysWaiting,
+        balanceDue: Number(balanceDue.toFixed(2)),
+        reason: diag.reason,
+        category: diag.category,
+        urgency: diag.urgency,
       };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null)
+    .sort((a, b) => {
+      const rank = { high: 3, medium: 2, normal: 1 };
+      if (rank[b.urgency] !== rank[a.urgency]) return rank[b.urgency] - rank[a.urgency];
+      if (b.balanceDue !== a.balanceDue) return b.balanceDue - a.balanceDue;
+      return b.daysWaiting - a.daysWaiting;
     });
 
-    res.json({
-      period,
-      refDate,
-      salesSummary: {
-        windowSalesExclGst: Number(windowSalesExclGst.toFixed(2)),
-        windowSalesInclGst: Number(windowSalesInclGst.toFixed(2)),
-        hardwareSalesExclGst: Number(hardwareSalesExclGst.toFixed(2)),
-        hardwareSalesInclGst: Number(hardwareSalesInclGst.toFixed(2)),
-        combinedSalesExclGst: Number(totalRevenueExclGst.toFixed(2)),
-        combinedSalesInclGst: Number((windowSalesInclGst + hardwareSalesInclGst).toFixed(2)),
-        gstCollected: Number((windowGstCollected + hardwareGstCollected).toFixed(2)),
-        monthlySales: Number((monthlyWindowSales + monthlyHwSales).toFixed(2)),
-        yearlySales: Number((yearlyWindowSales + yearlyHwSales).toFixed(2)),
-        quotedValue: Number(quotedValue.toFixed(2)),
-        approvedValue: Number(approvedValue.toFixed(2)),
-        finalBilledValue: Number(finalBilledValue.toFixed(2)),
-        finalBillsCount: bBillsInPeriod.length,
-        windowCollections: Number(windowCollectionsInPeriod.toFixed(2)),
-        hardwareCollections: Number(hardwareCollectionsInPeriod.toFixed(2)),
-        totalCustomerCollections: Number((windowCollectionsInPeriod + hardwareCollectionsInPeriod).toFixed(2)),
-        outstandingCustomerBalances: Number(totalCustomerOutstanding.toFixed(2)),
-        windowOutstanding: Number(windowOutstanding.toFixed(2)),
-        hardwareOutstanding: Number(hardwareOutstanding.toFixed(2)),
-      },
-      financialSummary: {
-        totalCustomerCollections: Number((windowCollectionsInPeriod + hardwareCollectionsInPeriod).toFixed(2)),
-        otherIncome: Number(otherIncomeInPeriod.toFixed(2)),
-        materialPurchaseCosts: Number(materialPurchaseCosts.toFixed(2)),
-        materialConsumedCost: Number(totalMaterialConsumedCost.toFixed(2)),
-        employeeWages: Number(payrollWagesInPeriod.toFixed(2)),
-        operatingExpenses: Number(operatingExpensesInPeriod.toFixed(2)),
-        supplierOutstanding: Number(supplierOutstanding.toFixed(2)),
-        customerOutstanding: Number(totalCustomerOutstanding.toFixed(2)),
-        estimatedGrossProfit: Number(estimatedGrossProfit.toFixed(2)),
-        estimatedNetProfit: Number(estimatedNetProfit.toFixed(2)),
-        costDataComplete: activeInventory.every((i) => Number(i.cost_price || 0) > 0),
-      },
-      operational,
-      inventorySummary: {
-        totalProducts: activeInventory.length,
-        lowStockCount: lowStockItems.length,
-        outOfStockCount: outOfStockItems.length,
-        totalStockQty: Number(totalStockQty.toFixed(2)),
-        inventoryPurchaseValue: Number(inventoryPurchaseValue.toFixed(2)),
-        monthlyWastageCost: Number(monthlyWastage.toFixed(2)),
-        recentIssues: issues.slice(0, 6),
-        lowStockItems: lowStockItems.slice(0, 8),
-      },
-      monthlySeries,
-      projectProfitability,
-    });
+  const todayHwBills = activeHwSales.filter((h) => (h.sale_date || '').slice(0, 10) === today);
+  const todayCollections = activePayments
+    .filter((p) => (p.payment_date || '').slice(0, 10) === today)
+    .reduce((s, p) => s + (Number(p.amount) || 0), 0);
+  const todayExpenses = activeExpenses
+    .filter((e) => (e.entry_date || '').slice(0, 10) === today)
+    .reduce((s, e) => s + (Number(e.amount) || 0), 0);
+
+  const dailyOperations = {
+    todayDate: today,
+    attendanceToday,
+    todayHardwareBillsCount: todayHwBills.length,
+    todayHardwareSalesTotal: Number(todayHwBills.reduce((s, h) => s + (Number(h.grand_total) || 0), 0).toFixed(2)),
+    todayCollectionsTotal: Number(todayCollections.toFixed(2)),
+    todayExpensesTotal: Number(todayExpenses.toFixed(2)),
+    activeWorkToday: todayWorkItems.slice(0, 10),
+    pendingProjects: pendingProjects.slice(0, 12),
+    totalPendingCount: pendingProjects.length,
+  };
+
+  // Top overdue customers for AI Advisor
+  const overdueCustomers: Array<{ name: string; balanceDue: number; source: string }> = [];
+  for (const p of activeProjects) {
+    const due = Math.max(0, (Number(p.final_billed_amount) || 0) - (Number(p.collected_amount) || 0));
+    if (due > 1) {
+      overdueCustomers.push({
+        name: `${custMap.get(p.customer_id) || 'Customer'} (${p.project_ref})`,
+        balanceDue: Number(due.toFixed(2)),
+        source: `Window Project · ${p.stage}`,
+      });
+    }
+  }
+  for (const h of activeHwSales) {
+    const due = Math.max(0, Number(h.outstanding_amount) || 0);
+    if (due > 1) {
+      overdueCustomers.push({
+        name: `${h.customer_name || 'Walk-in'} (${h.invoice_no})`,
+        balanceDue: Number(due.toFixed(2)),
+        source: 'Hardware Sale',
+      });
+    }
+  }
+  overdueCustomers.sort((a, b) => b.balanceDue - a.balanceDue);
+
+  // Project-wise estimated profitability for Reports
+  const projectProfitability = activeProjects.map((p) => {
+    const pBills = activeDocs.filter((d) => d.project_id === p.id && d.doc_type === 'B');
+    const salesExclGst =
+      pBills.length > 0
+        ? pBills.reduce((s, b) => s + (Number(b.taxable_value) || 0), 0)
+        : Number(p.final_billed_amount) || 0;
+    const pIssues = issues.filter((i) => i.project_id === p.id && i.status !== 'CANCELLED');
+    const matCost = pIssues.reduce((s, i) => {
+      const qty = (Number(i.consumed_qty) || 0) + (Number(i.wasted_qty) || 0) || Number(i.issued_qty) || 0;
+      return s + qty * (Number(i.unit_cost_snapshot) || 0);
+    }, 0);
+    const directLabour = piecework
+      .filter((pw) => pw.project_id === p.id)
+      .reduce((s, pw) => s + (Number(pw.amount) || 0), 0);
+    const otherProjCost = activeExpenses
+      .filter((e) => e.project_id === p.id)
+      .reduce((s, e) => s + (Number(e.amount) || 0), 0);
+    const missingCostData = pIssues.length === 0 || pIssues.some((i) => Number(i.unit_cost_snapshot || 0) <= 0);
+    return {
+      project_id: p.id,
+      project_ref: p.project_ref,
+      title: p.title,
+      customer_name: custMap.get(p.customer_id) || 'Unknown',
+      stage: p.stage,
+      sales_excl_gst: Number(salesExclGst.toFixed(2)),
+      material_cost: Number(matCost.toFixed(2)),
+      direct_labour: Number(directLabour.toFixed(2)),
+      other_project_costs: Number(otherProjCost.toFixed(2)),
+      estimated_profit: Number((salesExclGst - matCost - directLabour - otherProjCost).toFixed(2)),
+      cost_status: salesExclGst === 0 ? 'Unbilled' : missingCostData ? 'Estimated (Incomplete Cost Data)' : 'Calculated',
+    };
+  });
+
+  const dashboard = {
+    period,
+    refDate,
+    salesSummary: {
+      windowSalesExclGst: Number(windowSalesExclGst.toFixed(2)),
+      windowSalesInclGst: Number(windowSalesInclGst.toFixed(2)),
+      hardwareSalesExclGst: Number(hardwareSalesExclGst.toFixed(2)),
+      hardwareSalesInclGst: Number(hardwareSalesInclGst.toFixed(2)),
+      combinedSalesExclGst: Number(totalRevenueExclGst.toFixed(2)),
+      combinedSalesInclGst: Number((windowSalesInclGst + hardwareSalesInclGst).toFixed(2)),
+      gstCollected: Number((windowGstCollected + hardwareGstCollected).toFixed(2)),
+      monthlySales: Number((monthlyWindowSales + monthlyHwSales).toFixed(2)),
+      yearlySales: Number((yearlyWindowSales + yearlyHwSales).toFixed(2)),
+      quotedValue: Number(quotedValue.toFixed(2)),
+      approvedValue: Number(approvedValue.toFixed(2)),
+      finalBilledValue: Number(finalBilledValue.toFixed(2)),
+      finalBillsCount: bBillsInPeriod.length + manualBilledInPeriod.length,
+      windowCollections: Number(windowCollectionsInPeriod.toFixed(2)),
+      hardwareCollections: Number(hardwareCollectionsInPeriod.toFixed(2)),
+      totalCustomerCollections: Number(totalCustomerCollectionsInPeriod.toFixed(2)),
+      outstandingCustomerBalances: Number(totalCustomerOutstanding.toFixed(2)),
+      windowOutstanding: Number(windowOutstanding.toFixed(2)),
+      hardwareOutstanding: Number(hardwareOutstanding.toFixed(2)),
+    },
+    financialSummary: {
+      totalCustomerCollections: Number(totalCustomerCollectionsInPeriod.toFixed(2)),
+      otherIncome: Number(otherIncomeInPeriod.toFixed(2)),
+      materialPurchaseCosts: Number(materialPurchaseCosts.toFixed(2)),
+      materialConsumedCost: Number(totalMaterialConsumedCost.toFixed(2)),
+      materialCostCut: Number(materialCostCut.toFixed(2)),
+      employeeWages: Number(payrollWagesInPeriod.toFixed(2)),
+      operatingExpenses: Number(operatingExpensesInPeriod.toFixed(2)),
+      totalCosts: Number(totalCostsCut.toFixed(2)),
+      supplierPaymentsInPeriod: Number(supplierPaymentsInPeriod.toFixed(2)),
+      supplierOutstanding: Number(supplierOutstanding.toFixed(2)),
+      workerPayables: Number(workerPayables.toFixed(2)),
+      customerOutstanding: Number(totalCustomerOutstanding.toFixed(2)),
+      estimatedGrossProfit: Number(estimatedGrossProfit.toFixed(2)),
+      estimatedNetProfit: Number(estimatedNetProfit.toFixed(2)),
+      netCashFlow: Number(netCashFlow.toFixed(2)),
+      costDataComplete: activeInventory.every((i) => Number(i.cost_price || 0) > 0),
+    },
+    operational,
+    dailyOperations,
+    inventorySummary: {
+      totalProducts: activeInventory.length,
+      lowStockCount: lowStockItems.length,
+      outOfStockCount: outOfStockItems.length,
+      totalStockQty: Number(totalStockQty.toFixed(2)),
+      inventoryPurchaseValue: Number(inventoryPurchaseValue.toFixed(2)),
+      monthlyWastageCost: Number(monthlyWastage.toFixed(2)),
+      recentIssues: issues.slice(0, 6),
+      lowStockItems: lowStockItems.slice(0, 8),
+    },
+    monthlySeries,
+    projectProfitability,
+  };
+
+  return {
+    dashboard,
+    businessName: businessSettings.businessName || 'Unique Aluminium & Interiors',
+    topOverdueCustomers: overdueCustomers.slice(0, 8),
+    expenseCategories,
+  };
+}
+
+hrFinanceRouter.get('/dashboard', async (req, res) => {
+  try {
+    const period = String(req.query.period || 'monthly');
+    const refDate = String(req.query.date || todayISO());
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const { dashboard } = await buildDashboardSnapshot(period, refDate, forceRefresh);
+    res.json(dashboard);
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+hrFinanceRouter.post('/dashboard/ai-insights', async (req, res) => {
+  try {
+    const period = String(req.body?.period || 'monthly');
+    const refDate = String(req.body?.date || todayISO());
+    const question = typeof req.body?.question === 'string' ? req.body.question.trim().slice(0, 400) : '';
+    const forceRefresh = Boolean(req.body?.refresh);
+
+    const { dashboard, businessName, topOverdueCustomers, expenseCategories } = await buildDashboardSnapshot(
+      period,
+      refDate,
+      forceRefresh
+    );
+
+    const totalRev = dashboard.salesSummary.combinedSalesExclGst + dashboard.financialSummary.otherIncome;
+    const netMarginPct = totalRev > 0 ? Math.round((dashboard.financialSummary.estimatedNetProfit / totalRev) * 100) : 0;
+
+    const payload: BusinessAdvisorPayload = {
+      businessName,
+      periodLabel: period === 'all' ? 'All Time' : `${period} (${refDate})`,
+      todayDate: dashboard.dailyOperations.todayDate,
+      revenue: {
+        windowSalesExclGst: dashboard.salesSummary.windowSalesExclGst,
+        hardwareSalesExclGst: dashboard.salesSummary.hardwareSalesExclGst,
+        otherIncome: dashboard.financialSummary.otherIncome,
+        totalRevenueExclGst: totalRev,
+        monthlySales: dashboard.salesSummary.monthlySales,
+        yearlySales: dashboard.salesSummary.yearlySales,
+      },
+      costsAndProfit: {
+        materialPurchases: dashboard.financialSummary.materialCostCut,
+        employeeWages: dashboard.financialSummary.employeeWages,
+        operatingExpenses: dashboard.financialSummary.operatingExpenses,
+        wastageCost: dashboard.inventorySummary.monthlyWastageCost,
+        totalCosts: dashboard.financialSummary.totalCosts,
+        netProfit: dashboard.financialSummary.estimatedNetProfit,
+        netMarginPct,
+        cashCollected: dashboard.financialSummary.totalCustomerCollections,
+        supplierPaymentsOut: dashboard.financialSummary.supplierPaymentsInPeriod,
+        netCashFlow: dashboard.financialSummary.netCashFlow,
+        customerReceivables: dashboard.salesSummary.outstandingCustomerBalances,
+        windowReceivables: dashboard.salesSummary.windowOutstanding,
+        hardwareReceivables: dashboard.salesSummary.hardwareOutstanding,
+        supplierPayables: dashboard.financialSummary.supplierOutstanding,
+        workerPayables: dashboard.financialSummary.workerPayables,
+      },
+      monthlyTrend: dashboard.monthlySeries.map((m) => ({
+        month: m.month,
+        windowSales: m.windowSales,
+        hardwareSales: m.hardwareSales,
+        collections: m.collections,
+        totalCosts: m.expenses,
+        netProfit: m.netProfit,
+      })),
+      todayOperations: {
+        presentStaff:
+          dashboard.dailyOperations.attendanceToday.presentCount +
+          dashboard.dailyOperations.attendanceToday.halfDayCount,
+        totalStaff: dashboard.dailyOperations.attendanceToday.totalStaff,
+        activeWorkCount: dashboard.dailyOperations.activeWorkToday.length,
+        todayHardwareBills: dashboard.dailyOperations.todayHardwareBillsCount,
+        todayCollections: dashboard.dailyOperations.todayCollectionsTotal,
+        pendingProjectsCount: dashboard.dailyOperations.totalPendingCount,
+        topPendingProjects: dashboard.dailyOperations.pendingProjects.slice(0, 8).map((p) => ({
+          projectRef: p.projectRef,
+          customerName: p.customerName,
+          title: p.title,
+          stage: p.stage,
+          daysWaiting: p.daysWaiting,
+          balanceDue: p.balanceDue,
+          reason: p.reason,
+        })),
+      },
+      topOverdueCustomers,
+      expenseCategories,
+      question: question || undefined,
+    };
+
+    const insights = await generateBusinessAdvisorInsights(payload);
+    res.json({ insights });
+  } catch (err) {
+    const msg = (err as Error).message || 'Unable to generate AI business insights.';
+    res.status(500).json({ error: msg });
   }
 });
 
@@ -2782,9 +3263,9 @@ function parseWorkMeta(rec: Record<string, string>): PayrollWorkMeta {
 }
 
 const payrollWorkerSchema = z.object({
-  name: z.string().trim().min(1, 'Worker or Team Head name is required'),
+  name: z.string().trim().min(1, 'Worker name is required'),
   mobile: z.string().trim().optional().default(''),
-  work_type: z.string().trim().optional().default('Team Head'),
+  work_type: z.string().trim().optional().default('Fitting / Piecework'),
   payment_type: z.enum(['Piecework', 'Daily Wages', 'Fixed Salary']).optional().default('Piecework'),
   assigned_rate: z.coerce.number().min(0).optional().default(0),
   opening_balance: z.coerce.number().min(0).optional().default(0),
@@ -2884,13 +3365,110 @@ function buildWorkRecordPayload(d: z.infer<typeof payrollWorkEntrySchema>) {
   };
 }
 
+interface PayrollTeamRecord {
+  id: string;
+  name: string;
+  head_employee_id: string;
+  member_ids: string[];
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
+const payrollTeamSchema = z.object({
+  name: z.string().trim().min(1, 'Team name is required'),
+  head_employee_id: z.string().trim().min(1, 'Select a Team Head from your Employees list'),
+  member_ids: z.array(z.string().trim().min(1)).default([]),
+  notes: z.string().trim().optional().default(''),
+});
+
+function parsePayrollTeamsFromRows(settingsRows: Array<Record<string, string>>): PayrollTeamRecord[] {
+  const row = settingsRows.find((r) => r.key === 'payroll_teams');
+  if (!row || !row.value) return [];
+  try {
+    const parsed = JSON.parse(row.value);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((t) => t && typeof t.id === 'string' && typeof t.head_employee_id === 'string')
+      .map((t) => ({
+        id: String(t.id),
+        name: String(t.name || 'Team'),
+        head_employee_id: String(t.head_employee_id),
+        member_ids: Array.isArray(t.member_ids)
+          ? Array.from(new Set(t.member_ids.map(String).filter((mid: string) => mid && mid !== String(t.head_employee_id))))
+          : [],
+        notes: String(t.notes || ''),
+        created_at: String(t.created_at || ''),
+        updated_at: String(t.updated_at || ''),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+async function savePayrollTeams(teams: PayrollTeamRecord[], updatedBy: string): Promise<PayrollTeamRecord[]> {
+  const rows = await db.getAll('Settings');
+  const existing = rows.find((r) => r.key === 'payroll_teams');
+  const now = new Date().toISOString();
+  const value = JSON.stringify(teams);
+  if (existing) {
+    await db.updateById('Settings', existing.id, { value, updated_at: now, updated_by: updatedBy });
+  } else {
+    await db.insert('Settings', {
+      id: 'set_payroll_teams',
+      key: 'payroll_teams',
+      value,
+      category: 'payroll',
+      updated_at: now,
+      updated_by: updatedBy,
+    });
+  }
+  return teams;
+}
+
 hrFinanceRouter.get('/payroll-book', async (_req, res) => {
   try {
     const batch = await db.getMany(
-      ['Employees', 'Piecework_Records', 'Payroll', 'Projects', 'Customers'] as const
+      ['Employees', 'Piecework_Records', 'Payroll', 'Projects', 'Customers', 'Settings'] as const
     );
 
     const activeEmployees = batch.Employees.filter((e) => e.active !== 'false');
+    const activeEmpMap = new Map(activeEmployees.map((e) => [e.id, e]));
+    const allStaffEmployees = activeEmployees
+      .filter((e) => e.payroll_frequency !== 'PieceworkOnly')
+      .map((e) => ({
+        id: e.id || '',
+        employee_code: e.employee_code || '',
+        name: e.name || '',
+        mobile: e.mobile || '',
+        work_type: e.work_type || 'Staff',
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    // Only keep teams whose Team Head is an active regular employee
+    const rawTeams = parsePayrollTeamsFromRows(batch.Settings);
+    const validTeams = rawTeams
+      .filter((t) => {
+        const head = activeEmpMap.get(t.head_employee_id);
+        return Boolean(head && head.payroll_frequency !== 'PieceworkOnly');
+      })
+      .map((t) => ({
+        ...t,
+        member_ids: t.member_ids.filter((mid) => {
+          const m = activeEmpMap.get(mid);
+          return Boolean(m && m.payroll_frequency !== 'PieceworkOnly' && mid !== t.head_employee_id);
+        }),
+      }));
+
+    const teamByHeadId = new Map<string, PayrollTeamRecord>();
+    const memberToTeamMap = new Map<string, PayrollTeamRecord>();
+    for (const t of validTeams) {
+      teamByHeadId.set(t.head_employee_id, t);
+      for (const mid of t.member_ids) {
+        memberToTeamMap.set(mid, t);
+      }
+    }
+
     const custMap = new Map(batch.Customers.map((c) => [c.id, c.name]));
     const activeProjects = batch.Projects.filter((p) => p.status !== 'DELETED').map((p) => ({
       id: p.id,
@@ -2935,21 +3513,43 @@ hrFinanceRouter.get('/payroll-book', async (_req, res) => {
       }))
       .sort((a, b) => (b.payment_date || '').localeCompare(a.payment_date || '') || (b.created_at || '').localeCompare(a.created_at || ''));
 
-    const workers = activeEmployees
+    // Hide employees who are folded as teammates under a Team Head — pay ONLY the Team Head as a whole
+    const payableEmployees = activeEmployees.filter((emp) => !memberToTeamMap.has(emp.id));
+
+    const workers = payableEmployees
       .map((emp) => {
         const empWork = workEntries.filter((w) => w.employee_id === emp.id);
         const empPays = payouts.filter((p) => p.employee_id === emp.id);
         const totalEarned = Number(empWork.reduce((s, w) => s + w.amount_num, 0).toFixed(2));
         const totalPaid = Number(empPays.reduce((s, p) => s + p.amount_num, 0).toFixed(2));
         const balanceDue = Number((totalEarned - totalPaid).toFixed(2));
+        const ledTeam = teamByHeadId.get(emp.id);
+        const workerCategory: 'TEAM' | 'STAFF' | 'PIECEWORK' =
+          emp.payroll_frequency === 'PieceworkOnly'
+            ? 'PIECEWORK'
+            : ledTeam
+            ? 'TEAM'
+            : 'STAFF';
+        const teamMemberNames = ledTeam
+          ? ledTeam.member_ids.map((mid) => activeEmpMap.get(mid)?.name || '').filter(Boolean)
+          : [];
         return {
           ...emp,
           id: emp.id || '',
+          employee_code: emp.employee_code || '',
           name: emp.name || '',
-          phone: emp.phone || '',
-          role: emp.role || '',
-          salary_type: emp.salary_type || '',
-          base_salary: emp.base_salary || '',
+          mobile: emp.mobile || '',
+          work_type: emp.work_type || (workerCategory === 'PIECEWORK' ? 'Fitting / Piecework' : 'Staff'),
+          payment_type: emp.payment_type || (workerCategory === 'PIECEWORK' ? 'Piecework' : 'Daily Wages'),
+          assigned_rate: emp.assigned_rate || '0',
+          payroll_frequency: emp.payroll_frequency || '',
+          notes: emp.notes || '',
+          worker_category: workerCategory,
+          team_id: ledTeam?.id || '',
+          team_name: ledTeam?.name || '',
+          team_member_ids: ledTeam?.member_ids || [],
+          team_member_names: teamMemberNames,
+          team_size: ledTeam ? 1 + teamMemberNames.length : 1,
           total_earned: totalEarned,
           total_paid: totalPaid,
           balance_due: balanceDue,
@@ -2959,14 +3559,199 @@ hrFinanceRouter.get('/payroll-book', async (_req, res) => {
       })
       .sort((a, b) => b.balance_due - a.balance_due || a.name.localeCompare(b.name));
 
+    const teams = validTeams.map((t) => {
+      const headWorker = workers.find((w) => w.id === t.head_employee_id);
+      const memberNames = t.member_ids.map((mid) => activeEmpMap.get(mid)?.name || '').filter(Boolean);
+      return {
+        ...t,
+        head_name: activeEmpMap.get(t.head_employee_id)?.name || '',
+        head_mobile: activeEmpMap.get(t.head_employee_id)?.mobile || '',
+        member_names: memberNames,
+        team_size: 1 + memberNames.length,
+        total_earned: headWorker?.total_earned || 0,
+        total_paid: headWorker?.total_paid || 0,
+        balance_due: headWorker?.balance_due || 0,
+      };
+    });
+
     res.json({
       workers,
+      teams,
+      allStaffEmployees,
       workEntries,
       payouts,
       projects: activeProjects,
     });
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+hrFinanceRouter.post('/payroll-book/teams', async (req: AuthedRequest, res) => {
+  const parsed = payrollTeamSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid team details' });
+    return;
+  }
+  try {
+    const created = await db.withLock(async () => {
+      const d = parsed.data;
+      const [employees, settingsRows] = await Promise.all([
+        db.getAll('Employees'),
+        db.getAll('Settings'),
+      ]);
+      const activeStaff = new Map(
+        employees
+          .filter((e) => e.active !== 'false' && e.payroll_frequency !== 'PieceworkOnly')
+          .map((e) => [e.id, e])
+      );
+      if (!activeStaff.has(d.head_employee_id)) {
+        throw new Error('Team Head must be an active employee from your Employees list');
+      }
+      const cleanMembers = Array.from(
+        new Set(d.member_ids.filter((mid) => mid !== d.head_employee_id && activeStaff.has(mid)))
+      );
+
+      const existingTeams = parsePayrollTeamsFromRows(settingsRows);
+      const takenIds = new Set<string>();
+      for (const t of existingTeams) {
+        if (activeStaff.has(t.head_employee_id)) {
+          takenIds.add(t.head_employee_id);
+          t.member_ids.forEach((m) => activeStaff.has(m) && takenIds.add(m));
+        }
+      }
+      if (takenIds.has(d.head_employee_id)) {
+        throw new Error(`${activeStaff.get(d.head_employee_id)?.name || 'This employee'} is already in another team`);
+      }
+      for (const mid of cleanMembers) {
+        if (takenIds.has(mid)) {
+          throw new Error(`${activeStaff.get(mid)?.name || 'Selected member'} is already in another team`);
+        }
+      }
+
+      const now = new Date().toISOString();
+      const team: PayrollTeamRecord = {
+        id: crypto.randomUUID(),
+        name: d.name,
+        head_employee_id: d.head_employee_id,
+        member_ids: cleanMembers,
+        notes: d.notes,
+        created_at: now,
+        updated_at: now,
+      };
+      await savePayrollTeams([...existingTeams, team], req.user!.fullName);
+      await db.writeAudit({
+        actorId: req.user!.id,
+        actorName: req.user!.fullName,
+        actorRole: req.user!.role,
+        action: 'CREATE_PAYROLL_TEAM',
+        entityType: 'Settings',
+        entityId: team.id,
+        summary: `Created payroll team "${team.name}" headed by ${activeStaff.get(d.head_employee_id)?.name || d.head_employee_id} with ${cleanMembers.length} member(s)`,
+      });
+      return team;
+    });
+    res.status(201).json({ team: created });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+hrFinanceRouter.put('/payroll-book/teams/:id', async (req: AuthedRequest, res) => {
+  const parsed = payrollTeamSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid team details' });
+    return;
+  }
+  try {
+    const updated = await db.withLock(async () => {
+      const d = parsed.data;
+      const [employees, settingsRows] = await Promise.all([
+        db.getAll('Employees'),
+        db.getAll('Settings'),
+      ]);
+      const activeStaff = new Map(
+        employees
+          .filter((e) => e.active !== 'false' && e.payroll_frequency !== 'PieceworkOnly')
+          .map((e) => [e.id, e])
+      );
+      if (!activeStaff.has(d.head_employee_id)) {
+        throw new Error('Team Head must be an active employee from your Employees list');
+      }
+      const cleanMembers = Array.from(
+        new Set(d.member_ids.filter((mid) => mid !== d.head_employee_id && activeStaff.has(mid)))
+      );
+
+      const existingTeams = parsePayrollTeamsFromRows(settingsRows);
+      const curIdx = existingTeams.findIndex((t) => t.id === req.params.id);
+      if (curIdx === -1) throw new Error('Team not found');
+
+      const takenByOther = new Set<string>();
+      for (const t of existingTeams) {
+        if (t.id === req.params.id) continue;
+        if (activeStaff.has(t.head_employee_id)) {
+          takenByOther.add(t.head_employee_id);
+          t.member_ids.forEach((m) => activeStaff.has(m) && takenByOther.add(m));
+        }
+      }
+      if (takenByOther.has(d.head_employee_id)) {
+        throw new Error(`${activeStaff.get(d.head_employee_id)?.name || 'This employee'} is already in another team`);
+      }
+      for (const mid of cleanMembers) {
+        if (takenByOther.has(mid)) {
+          throw new Error(`${activeStaff.get(mid)?.name || 'Selected member'} is already in another team`);
+        }
+      }
+
+      const nextTeam: PayrollTeamRecord = {
+        ...existingTeams[curIdx],
+        name: d.name,
+        head_employee_id: d.head_employee_id,
+        member_ids: cleanMembers,
+        notes: d.notes,
+        updated_at: new Date().toISOString(),
+      };
+      const nextTeams = existingTeams.map((t, i) => (i === curIdx ? nextTeam : t));
+      await savePayrollTeams(nextTeams, req.user!.fullName);
+      await db.writeAudit({
+        actorId: req.user!.id,
+        actorName: req.user!.fullName,
+        actorRole: req.user!.role,
+        action: 'UPDATE_PAYROLL_TEAM',
+        entityType: 'Settings',
+        entityId: nextTeam.id,
+        summary: `Updated payroll team "${nextTeam.name}"`,
+      });
+      return nextTeam;
+    });
+    res.json({ team: updated });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+hrFinanceRouter.delete('/payroll-book/teams/:id', async (req: AuthedRequest, res) => {
+  try {
+    await db.withLock(async () => {
+      const settingsRows = await db.getAll('Settings');
+      const existingTeams = parsePayrollTeamsFromRows(settingsRows);
+      const target = existingTeams.find((t) => t.id === req.params.id);
+      if (!target) throw new Error('Team not found');
+      const nextTeams = existingTeams.filter((t) => t.id !== req.params.id);
+      await savePayrollTeams(nextTeams, req.user!.fullName);
+      await db.writeAudit({
+        actorId: req.user!.id,
+        actorName: req.user!.fullName,
+        actorRole: req.user!.role,
+        action: 'DELETE_PAYROLL_TEAM',
+        entityType: 'Settings',
+        entityId: target.id,
+        summary: `Dissolved payroll team "${target.name}"`,
+      });
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
   }
 });
 
@@ -2979,22 +3764,52 @@ hrFinanceRouter.get('/payroll-book/attendance-days', async (req, res) => {
       res.status(400).json({ error: 'employee_id is required' });
       return;
     }
-    const rows = (await db.getAll('Attendance')).filter((r) => {
-      if (r.employee_id !== employeeId) return false;
+    const [allAttendance, settingsRows] = await Promise.all([
+      db.getAll('Attendance'),
+      db.getAll('Settings'),
+    ]);
+    const inRange = allAttendance.filter((r) => {
       if (from && (r.attendance_date || '') < from) return false;
       if (to && (r.attendance_date || '') > to) return false;
       return true;
     });
-    let presentDays = 0;
-    let halfDays = 0;
-    let absentDays = 0;
-    for (const r of rows) {
-      if (r.status === 'Present') presentDays += 1;
-      else if (r.status === 'Half-day') halfDays += 1;
-      else if (r.status === 'Absent') absentDays += 1;
+
+    const calcDays = (empId: string) => {
+      let present = 0;
+      let half = 0;
+      let absent = 0;
+      for (const r of inRange) {
+        if (r.employee_id !== empId) continue;
+        if (r.status === 'Present') present += 1;
+        else if (r.status === 'Half-day') half += 1;
+        else if (r.status === 'Absent') absent += 1;
+      }
+      return {
+        presentDays: present,
+        halfDays: half,
+        absentDays: absent,
+        payableDays: Number((present + half * 0.5).toFixed(2)),
+      };
+    };
+
+    const headStats = calcDays(employeeId);
+    const teams = parsePayrollTeamsFromRows(settingsRows);
+    const ledTeam = teams.find((t) => t.head_employee_id === employeeId);
+    let teamPayableDays = headStats.payableDays;
+    let teamMemberCount = 1;
+    if (ledTeam && ledTeam.member_ids.length > 0) {
+      teamMemberCount = 1 + ledTeam.member_ids.length;
+      for (const mid of ledTeam.member_ids) {
+        teamPayableDays = Number((teamPayableDays + calcDays(mid).payableDays).toFixed(2));
+      }
     }
-    const payableDays = Number((presentDays + halfDays * 0.5).toFixed(2));
-    res.json({ presentDays, halfDays, absentDays, payableDays });
+
+    res.json({
+      ...headStats,
+      isTeamHead: Boolean(ledTeam && ledTeam.member_ids.length > 0),
+      teamMemberCount,
+      teamPayableDays,
+    });
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
   }
@@ -3010,7 +3825,7 @@ hrFinanceRouter.post('/payroll-book/workers', async (req: AuthedRequest, res) =>
     const result = await db.withLock(async () => {
       const d = parsed.data;
       const now = new Date().toISOString();
-      const empCode = await db.nextSequence('EMP', 'EMP', 3);
+      const empCode = await db.nextSequence('PW', 'PW', 3);
       const empId = crypto.randomUUID();
       const employee = await db.insert('Employees', {
         id: empId,
@@ -3019,13 +3834,13 @@ hrFinanceRouter.post('/payroll-book/workers', async (req: AuthedRequest, res) =>
         mobile: d.mobile,
         address: '',
         joining_date: todayISO(),
-        work_type: d.work_type || 'Team Head',
-        payment_type: d.payment_type,
+        work_type: d.work_type || 'Fitting / Piecework',
+        payment_type: 'Piecework',
         assigned_rate: String(d.assigned_rate || 0),
-        payroll_frequency: 'Custom',
+        payroll_frequency: 'PieceworkOnly',
         advance_balance: '0.00',
         rate_history_json: JSON.stringify([
-          { at: now, payment_type: d.payment_type, rate: d.assigned_rate || 0, by: req.user!.fullName },
+          { at: now, payment_type: 'Piecework', rate: d.assigned_rate || 0, by: req.user!.fullName },
         ]),
         active: 'true',
         notes: d.notes,
@@ -3059,14 +3874,53 @@ hrFinanceRouter.post('/payroll-book/workers', async (req: AuthedRequest, res) =>
         actorId: req.user!.id,
         actorName: req.user!.fullName,
         actorRole: req.user!.role,
-        action: 'ADD_PAYROLL_WORKER',
+        action: 'ADD_PIECEWORK_WORKER',
         entityType: 'Employee',
         entityId: empId,
-        summary: `Added payroll team head/worker ${d.name} (${d.work_type})`,
+        summary: `Added piecework/fitting worker ${d.name} (${d.work_type || 'Fitting / Piecework'})`,
       });
       return employee;
     });
     res.status(201).json({ worker: result });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+hrFinanceRouter.delete('/payroll-book/workers/:id', async (req: AuthedRequest, res) => {
+  try {
+    await db.withLock(async () => {
+      const cur = await db.getById('Employees', req.params.id);
+      if (!cur) throw new Error('Worker not found');
+      if (cur.payroll_frequency !== 'PieceworkOnly') {
+        throw new Error('Regular employees must be managed from the Attendance → Employees list');
+      }
+      const [workRows, payRows] = await Promise.all([
+        db.getAll('Piecework_Records'),
+        db.getAll('Payroll'),
+      ]);
+      const hasHistory =
+        workRows.some((w) => w.employee_id === cur.id) ||
+        payRows.some((p) => p.employee_id === cur.id && p.payment_status !== 'CANCELLED');
+      if (hasHistory) {
+        await db.updateById('Employees', cur.id, {
+          active: 'false',
+          updated_at: new Date().toISOString(),
+        });
+      } else {
+        await db.deleteById('Employees', cur.id);
+      }
+      await db.writeAudit({
+        actorId: req.user!.id,
+        actorName: req.user!.fullName,
+        actorRole: req.user!.role,
+        action: 'REMOVE_PIECEWORK_WORKER',
+        entityType: 'Employee',
+        entityId: cur.id,
+        summary: `Removed piecework/fitting worker ${cur.name}`,
+      });
+    });
+    res.json({ ok: true });
   } catch (err) {
     res.status(400).json({ error: (err as Error).message });
   }

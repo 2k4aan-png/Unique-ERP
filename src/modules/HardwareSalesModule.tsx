@@ -809,11 +809,11 @@ export function HardwareSalesModule({ user, settings, onSettingsUpdated, onNotif
 
   return (
     <div className="space-y-5">
-      <div className="inline-flex p-1 bg-slate-200/70 rounded-lg">
+      <div className="grid grid-cols-2 sm:inline-flex p-1 bg-slate-200/70 rounded-lg gap-1 w-full sm:w-auto">
         <button
           type="button"
           onClick={() => setTab('billing')}
-          className={`px-4 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+          className={`px-3 sm:px-4 py-2 sm:py-1.5 text-xs font-medium rounded-md cursor-pointer text-center transition-colors ${
             tab === 'billing' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
           }`}
         >
@@ -822,7 +822,7 @@ export function HardwareSalesModule({ user, settings, onSettingsUpdated, onNotif
         <button
           type="button"
           onClick={() => setTab('history')}
-          className={`px-4 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+          className={`px-3 sm:px-4 py-2 sm:py-1.5 text-xs font-medium rounded-md cursor-pointer text-center transition-colors ${
             tab === 'history' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
           }`}
         >
@@ -839,11 +839,11 @@ export function HardwareSalesModule({ user, settings, onSettingsUpdated, onNotif
               title="1. Add Products or Fixing Work"
               subtitle="Bill items by unit, loose material at your own price, or small fixing / repair work on the same bill."
               action={
-                <div className="inline-flex flex-wrap p-0.5 bg-slate-200/70 rounded-lg">
+                <div className="grid grid-cols-3 sm:inline-flex p-1 sm:p-0.5 bg-slate-200/70 rounded-lg gap-1 sm:gap-0 w-full sm:w-auto">
                   <button
                     type="button"
                     onClick={() => setEntryMode('unit')}
-                    className={`px-3 py-1 text-xs font-medium rounded-md cursor-pointer transition-colors ${
+                    className={`px-2 sm:px-3 py-2 sm:py-1 text-xs font-medium rounded-md cursor-pointer transition-colors text-center whitespace-nowrap ${
                       entryMode === 'unit'
                         ? 'bg-white text-slate-900 shadow-sm'
                         : 'text-slate-600 hover:text-slate-900'
@@ -854,18 +854,18 @@ export function HardwareSalesModule({ user, settings, onSettingsUpdated, onNotif
                   <button
                     type="button"
                     onClick={() => setEntryMode('loose')}
-                    className={`px-3 py-1 text-xs font-medium rounded-md cursor-pointer transition-colors ${
+                    className={`px-2 sm:px-3 py-2 sm:py-1 text-xs font-medium rounded-md cursor-pointer transition-colors text-center whitespace-nowrap ${
                       entryMode === 'loose'
                         ? 'bg-white text-slate-900 shadow-sm'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    Loose Material
+                    Loose
                   </button>
                   <button
                     type="button"
                     onClick={() => setEntryMode('fixing')}
-                    className={`px-3 py-1 text-xs font-medium rounded-md cursor-pointer transition-colors ${
+                    className={`px-2 sm:px-3 py-2 sm:py-1 text-xs font-medium rounded-md cursor-pointer transition-colors text-center whitespace-nowrap ${
                       entryMode === 'fixing'
                         ? 'bg-white text-slate-900 shadow-sm'
                         : 'text-slate-600 hover:text-slate-900'
@@ -1046,14 +1046,159 @@ export function HardwareSalesModule({ user, settings, onSettingsUpdated, onNotif
 
             <Panel
               title={`2. Bill Line Items (${cart.length})`}
-              subtitle={cart.length > 1 ? 'Drag rows up or down (or use the arrows) to change item order on the bill.' : undefined}
+              subtitle={cart.length > 1 ? 'Drag rows (or tap the arrows on mobile) to change item order on the bill.' : undefined}
             >
               {cart.length === 0 ? (
-                <p className="text-xs text-slate-500 py-6 text-center">
+                <p className="text-sm sm:text-xs text-slate-500 py-6 text-center">
                   Add a product above or tap a saved rate to build your bill.
                 </p>
               ) : (
-                <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                <>
+                  {/* Mobile Bill Cart Cards */}
+                  <div className="md:hidden space-y-3">
+                    {cart.map((line, idx) => (
+                      <div
+                        key={`m_${line.line_key}`}
+                        className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-3"
+                      >
+                        <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                          <span className="text-xs font-semibold text-slate-500 font-num">
+                            Item #{idx + 1}
+                          </span>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => moveCartLine(idx, idx - 1)}
+                              aria-label={`Move ${line.item_name} up`}
+                              className="w-9 h-9 inline-flex items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-25 cursor-pointer"
+                            >
+                              <ArrowUp className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === cart.length - 1}
+                              onClick={() => moveCartLine(idx, idx + 1)}
+                              aria-label={`Move ${line.item_name} down`}
+                              className="w-9 h-9 inline-flex items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-25 cursor-pointer"
+                            >
+                              <ArrowDown className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setCart((prev) => prev.filter((_, i) => i !== idx))}
+                              aria-label={`Remove ${line.item_name}`}
+                              className="w-9 h-9 inline-flex items-center justify-center rounded-lg border border-red-200 text-red-600 hover:bg-red-50 cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div>
+                          <FieldLabel>Product / Description</FieldLabel>
+                          <Input
+                            value={line.item_name}
+                            onChange={(e) =>
+                              setCart((prev) =>
+                                prev.map((c, i) => (i === idx ? { ...c, item_name: e.target.value } : c))
+                              )
+                            }
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <div>
+                            <FieldLabel>Unit</FieldLabel>
+                            <Select
+                              value={QUICK_UNITS.includes(line.unit) ? line.unit : 'Pieces'}
+                              onChange={(e) => {
+                                const nextUnit = e.target.value;
+                                setCart((prev) =>
+                                  prev.map((c, i) =>
+                                    i === idx
+                                      ? {
+                                          ...c,
+                                          unit: nextUnit,
+                                          qty: nextUnit === 'Loose' || nextUnit === 'Service' ? 1 : c.qty,
+                                        }
+                                      : c
+                                  )
+                                );
+                              }}
+                            >
+                              {QUICK_UNITS.map((u) => (
+                                <option key={u} value={u}>
+                                  {u}
+                                </option>
+                              ))}
+                            </Select>
+                          </div>
+                          <div>
+                            <FieldLabel>Rate (₹)</FieldLabel>
+                            <Input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              value={line.applied_rate}
+                              onChange={(e) => {
+                                const r = Math.max(0, Number(e.target.value) || 0);
+                                setCart((prev) => prev.map((c, i) => (i === idx ? { ...c, applied_rate: r } : c)));
+                              }}
+                              className="font-num"
+                            />
+                          </div>
+                        </div>
+
+                        {(line.unit !== 'Loose' && line.unit !== 'Service') || docType === 'GST Tax Invoice' ? (
+                          <div className="grid grid-cols-2 gap-2.5">
+                            {line.unit !== 'Loose' && line.unit !== 'Service' && (
+                              <div>
+                                <FieldLabel>Qty</FieldLabel>
+                                <Input
+                                  type="number"
+                                  min="0.01"
+                                  step="any"
+                                  value={line.qty}
+                                  onChange={(e) => {
+                                    const q = Math.max(0.01, Number(e.target.value) || 0);
+                                    setCart((prev) => prev.map((c, i) => (i === idx ? { ...c, qty: q } : c)));
+                                  }}
+                                  className="font-num"
+                                />
+                              </div>
+                            )}
+                            {docType === 'GST Tax Invoice' && (
+                              <div>
+                                <FieldLabel>GST %</FieldLabel>
+                                <Input
+                                  type="number"
+                                  min="0"
+                                  max="28"
+                                  value={line.gst_rate}
+                                  onChange={(e) => {
+                                    const g = Math.max(0, Number(e.target.value) || 0);
+                                    setCart((prev) => prev.map((c, i) => (i === idx ? { ...c, gst_rate: g } : c)));
+                                  }}
+                                  className="font-num"
+                                />
+                              </div>
+                            )}
+                          </div>
+                        ) : null}
+
+                        <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-100">
+                          <span className="text-xs font-medium text-slate-500">Line Amount</span>
+                          <span className="text-sm font-bold font-num text-slate-950">
+                            {formatINR(line.qty * line.applied_rate)}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Desktop Bill Cart Table */}
+                  <div className="hidden md:block overflow-x-auto border border-slate-200 rounded-lg">
                   <table className="w-full text-left text-xs border-collapse">
                     <thead className="bg-slate-50 border-b border-slate-200">
                       <tr>
@@ -1250,15 +1395,16 @@ export function HardwareSalesModule({ user, settings, onSettingsUpdated, onNotif
                       })}
                     </tbody>
                   </table>
-                </div>
+                  </div>
+                </>
               )}
             </Panel>
           </div>
 
           {/* Right Column: Customer, Document Type, Payment & Summary */}
           <Panel title="3. Bill & Send">
-            <div className="space-y-3.5">
-              <div className="grid grid-cols-2 gap-2.5">
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <FieldLabel required>Document Type</FieldLabel>
                   <Select value={docType} onChange={(e) => setDocType(e.target.value as 'Cash Bill' | 'GST Tax Invoice')}>
@@ -1311,7 +1457,7 @@ export function HardwareSalesModule({ user, settings, onSettingsUpdated, onNotif
                 </Select>
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5 items-end">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
                 <div>
                   <FieldLabel>Customer Name</FieldLabel>
                   <Input value={customerName} onChange={(e) => setCustomerName(e.target.value)} placeholder="Walk-in Customer" />
@@ -1372,42 +1518,42 @@ export function HardwareSalesModule({ user, settings, onSettingsUpdated, onNotif
                 </div>
               )}
 
-              <div className="pt-3 border-t border-slate-200 space-y-1.5 text-xs font-num">
-                <div className="flex justify-between text-slate-600">
-                  <span>Subtotal</span>
-                  <span>{formatINR(totals.subtotal)}</span>
+              <div className="pt-3 border-t border-slate-200 space-y-2 text-xs font-num">
+                <div className="flex items-baseline justify-between gap-3 text-slate-600">
+                  <span className="min-w-0">Subtotal</span>
+                  <span className="shrink-0 text-right">{formatINR(totals.subtotal)}</span>
                 </div>
                 {totals.disc > 0 && (
-                  <div className="flex justify-between text-slate-600">
-                    <span>Discount</span>
-                    <span>-{formatINR(totals.disc)}</span>
+                  <div className="flex items-baseline justify-between gap-3 text-slate-600">
+                    <span className="min-w-0">Discount</span>
+                    <span className="shrink-0 text-right">-{formatINR(totals.disc)}</span>
                   </div>
                 )}
                 {totals.cgst > 0 && (
                   <>
-                    <div className="flex justify-between text-slate-600">
-                      <span>CGST</span>
-                      <span>{formatINR(totals.cgst)}</span>
+                    <div className="flex items-baseline justify-between gap-3 text-slate-600">
+                      <span className="min-w-0">CGST</span>
+                      <span className="shrink-0 text-right">{formatINR(totals.cgst)}</span>
                     </div>
-                    <div className="flex justify-between text-slate-600">
-                      <span>SGST</span>
-                      <span>{formatINR(totals.sgst)}</span>
+                    <div className="flex items-baseline justify-between gap-3 text-slate-600">
+                      <span className="min-w-0">SGST</span>
+                      <span className="shrink-0 text-right">{formatINR(totals.sgst)}</span>
                     </div>
                   </>
                 )}
                 {totals.igst > 0 && (
-                  <div className="flex justify-between text-slate-600">
-                    <span>IGST</span>
-                    <span>{formatINR(totals.igst)}</span>
+                  <div className="flex items-baseline justify-between gap-3 text-slate-600">
+                    <span className="min-w-0">IGST</span>
+                    <span className="shrink-0 text-right">{formatINR(totals.igst)}</span>
                   </div>
                 )}
-                <div className="flex justify-between text-base font-bold text-slate-900 pt-2 border-t border-slate-200">
-                  <span>Grand Total</span>
-                  <span>{formatINR(totals.grandTotal)}</span>
+                <div className="flex items-baseline justify-between gap-3 text-base font-bold text-slate-900 pt-2 border-t border-slate-200">
+                  <span className="min-w-0">Grand Total</span>
+                  <span className="shrink-0 text-right">{formatINR(totals.grandTotal)}</span>
                 </div>
-                <div className="flex justify-between text-slate-600">
-                  <span>Paid / Outstanding</span>
-                  <span>
+                <div className="flex items-baseline justify-between gap-3 text-slate-600">
+                  <span className="min-w-0">Paid / Outstanding</span>
+                  <span className="shrink-0 text-right">
                     {formatINR(totals.paid)} / <strong className="text-amber-700">{formatINR(totals.outstanding)}</strong>
                   </span>
                 </div>

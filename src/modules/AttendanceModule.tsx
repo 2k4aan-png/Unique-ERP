@@ -377,44 +377,46 @@ export function AttendanceModule({
   return (
     <div className="space-y-5">
       {/* Top Tabs + Quick Add Staff */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex p-1 bg-slate-200/70 rounded-lg">
-          <button
-            type="button"
-            onClick={() => setTab('daily')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors ${
-              tab === 'daily' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <CalendarCheck className="w-3.5 h-3.5" />
-            Daily Attendance
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setReportMonth(attDate.slice(0, 7));
-              setTab('monthly');
-            }}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors ${
-              tab === 'monthly' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <CalendarDays className="w-3.5 h-3.5" />
-            Monthly Register
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('staff')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors ${
-              tab === 'staff' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <Users className="w-3.5 h-3.5" />
-            Employees ({employees.length})
-          </button>
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="overflow-x-auto no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0">
+          <div className="inline-flex flex-nowrap p-1 bg-slate-200/70 rounded-lg min-w-max">
+            <button
+              type="button"
+              onClick={() => setTab('daily')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 sm:py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors whitespace-nowrap ${
+                tab === 'daily' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <CalendarCheck className="w-3.5 h-3.5" />
+              Daily Attendance
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setReportMonth(attDate.slice(0, 7));
+                setTab('monthly');
+              }}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 sm:py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors whitespace-nowrap ${
+                tab === 'monthly' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <CalendarDays className="w-3.5 h-3.5" />
+              Monthly Register
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('staff')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 sm:py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors whitespace-nowrap ${
+                tab === 'staff' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              Employees ({employees.length})
+            </button>
+          </div>
         </div>
 
-        <Button size="sm" variant="secondary" onClick={openAddStaffModal}>
+        <Button size="sm" variant="secondary" onClick={openAddStaffModal} className="w-full sm:w-auto">
           <Plus className="w-3.5 h-3.5" />
           Add Employee
         </Button>
@@ -458,54 +460,57 @@ export function AttendanceModule({
                 : 'Not saved yet for this date. Mark status and tap Save Attendance.'
             }
             action={
-              <div className="flex flex-wrap items-center gap-1.5">
-                <div className="inline-flex items-center rounded-lg border border-slate-300 bg-white overflow-hidden">
+              <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 w-full sm:w-auto">
+                <div className="inline-flex items-center justify-between rounded-lg border border-slate-300 bg-white overflow-hidden">
                   <button
                     type="button"
                     onClick={() => setAttDate((d) => shiftISODate(d, -1))}
-                    className="p-2 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                    className="min-h-[40px] sm:min-h-[34px] px-3 sm:px-2 text-slate-600 hover:bg-slate-100 cursor-pointer"
                     aria-label="Previous day"
                   >
-                    <ChevronLeft className="w-3.5 h-3.5" />
+                    <ChevronLeft className="w-4 h-4" />
                   </button>
                   <input
                     type="date"
                     value={attDate}
                     onChange={(e) => e.target.value && setAttDate(e.target.value)}
-                    className="px-2 py-1.5 text-xs font-num text-slate-900 bg-transparent focus:outline-none"
+                    className="px-2 py-1.5 text-sm sm:text-xs font-num text-slate-900 bg-transparent focus:outline-none text-center"
                   />
                   <button
                     type="button"
                     onClick={() => setAttDate((d) => shiftISODate(d, 1))}
-                    className="p-2 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                    className="min-h-[40px] sm:min-h-[34px] px-3 sm:px-2 text-slate-600 hover:bg-slate-100 cursor-pointer"
                     aria-label="Next day"
                   >
-                    <ChevronRight className="w-3.5 h-3.5" />
+                    <ChevronRight className="w-4 h-4" />
                   </button>
                 </div>
 
-                {attDate !== todayISO() && (
-                  <Button size="sm" variant="secondary" onClick={() => setAttDate(todayISO())}>
-                    Today
-                  </Button>
-                )}
+                <div className="grid grid-cols-2 sm:flex items-center gap-2">
+                  {attDate !== todayISO() && (
+                    <Button size="sm" variant="secondary" onClick={() => setAttDate(todayISO())} className="w-full sm:w-auto">
+                      Today
+                    </Button>
+                  )}
 
-                {activeEmployees.length > 0 && (
-                  <Button size="sm" variant="secondary" onClick={() => handleMarkAll('Present')}>
-                    <CheckCheck className="w-3.5 h-3.5 text-[#15803D]" />
-                    All Present
-                  </Button>
-                )}
+                  {activeEmployees.length > 0 && (
+                    <Button size="sm" variant="secondary" onClick={() => handleMarkAll('Present')} className="w-full sm:w-auto">
+                      <CheckCheck className="w-3.5 h-3.5 text-[#15803D]" />
+                      All Present
+                    </Button>
+                  )}
 
-                <Button
-                  size="sm"
-                  variant="success"
-                  onClick={handleSaveAttendance}
-                  disabled={submitting || activeEmployees.length === 0}
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  {submitting ? 'Saving...' : 'Save Attendance'}
-                </Button>
+                  <Button
+                    size="sm"
+                    variant="success"
+                    onClick={handleSaveAttendance}
+                    disabled={submitting || activeEmployees.length === 0}
+                    className={attDate !== todayISO() ? 'col-span-2 sm:col-span-1 w-full sm:w-auto' : 'w-full sm:w-auto'}
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    {submitting ? 'Saving...' : 'Save Attendance'}
+                  </Button>
+                </div>
               </div>
             }
           >
@@ -525,60 +530,103 @@ export function AttendanceModule({
                 </div>
               </div>
             ) : (
-              <div className="overflow-x-auto border border-slate-200 rounded-lg">
-                <table className="w-full text-left text-xs sm:text-sm border-collapse">
-                  <thead className="bg-slate-50 border-b border-slate-200 text-[11px] sm:text-xs text-slate-600">
-                    <tr>
-                      <th className="px-3.5 py-2.5 font-semibold">Employee</th>
-                      <th className="px-3.5 py-2.5 font-semibold">Attendance Status</th>
-                      <th className="px-3.5 py-2.5 font-semibold w-56">Notes (Optional)</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 bg-white">
-                    {activeEmployees.map((emp) => {
-                      const current = attDraft[emp.id] || { status: 'Present' as AttendanceStatus, notes: '' };
-                      return (
-                        <tr key={emp.id} className="hover:bg-slate-50/70">
-                          <td className="px-3.5 py-2.5">
-                            <p className="font-semibold text-slate-900">{emp.name}</p>
-                            <p className="text-[11px] text-slate-500">
-                              {emp.work_type || 'Staff'}
-                              {emp.mobile ? ` · ${emp.mobile}` : ''}
-                            </p>
-                          </td>
-                          <td className="px-3.5 py-2.5">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {STATUS_OPTIONS.map((opt) => {
-                                const selected = current.status === opt.value;
-                                return (
-                                  <button
-                                    key={opt.value}
-                                    type="button"
-                                    onClick={() => updateDraft(emp.id, { status: opt.value })}
-                                    className={`px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors cursor-pointer ${
-                                      selected ? opt.activeClass : opt.idleClass
-                                    }`}
-                                  >
-                                    {opt.value}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </td>
-                          <td className="px-3.5 py-2.5">
-                            <Input
-                              value={current.notes}
-                              onChange={(e) => updateDraft(emp.id, { notes: e.target.value })}
-                              placeholder="Site, late arrival, reason..."
-                              className="min-h-[34px] py-1 text-xs"
-                            />
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+              <>
+                {/* Mobile 1-Tap Attendance Cards */}
+                <div className="md:hidden space-y-3">
+                  {activeEmployees.map((emp) => {
+                    const current = attDraft[emp.id] || { status: 'Present' as AttendanceStatus, notes: '' };
+                    return (
+                      <div key={`m_${emp.id}`} className="border border-slate-200 rounded-xl p-3.5 bg-white space-y-3">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <p className="text-sm font-semibold text-slate-900">{emp.name}</p>
+                          <p className="text-xs text-slate-500 shrink-0">
+                            {emp.work_type || 'Staff'}
+                          </p>
+                        </div>
+                        <div className="grid grid-cols-4 gap-1.5">
+                          {STATUS_OPTIONS.map((opt) => {
+                            const selected = current.status === opt.value;
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                onClick={() => updateDraft(emp.id, { status: opt.value })}
+                                className={`min-h-[42px] px-1.5 py-2 rounded-lg border text-xs font-medium transition-colors cursor-pointer text-center ${
+                                  selected ? opt.activeClass : opt.idleClass
+                                }`}
+                              >
+                                {opt.value}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <Input
+                          value={current.notes}
+                          onChange={(e) => updateDraft(emp.id, { notes: e.target.value })}
+                          placeholder="Optional note (site, late arrival, reason)..."
+                          className="min-h-[40px] text-sm"
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Desktop Attendance Table */}
+                <div className="hidden md:block overflow-x-auto border border-slate-200 rounded-lg">
+                  <table className="w-full text-left text-xs sm:text-sm border-collapse">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-[11px] sm:text-xs text-slate-600">
+                      <tr>
+                        <th className="px-3.5 py-2.5 font-semibold">Employee</th>
+                        <th className="px-3.5 py-2.5 font-semibold">Attendance Status</th>
+                        <th className="px-3.5 py-2.5 font-semibold w-56">Notes (Optional)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 bg-white">
+                      {activeEmployees.map((emp) => {
+                        const current = attDraft[emp.id] || { status: 'Present' as AttendanceStatus, notes: '' };
+                        return (
+                          <tr key={emp.id} className="hover:bg-slate-50/70">
+                            <td className="px-3.5 py-2.5">
+                              <p className="font-semibold text-slate-900">{emp.name}</p>
+                              <p className="text-[11px] text-slate-500">
+                                {emp.work_type || 'Staff'}
+                                {emp.mobile ? ` · ${emp.mobile}` : ''}
+                              </p>
+                            </td>
+                            <td className="px-3.5 py-2.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {STATUS_OPTIONS.map((opt) => {
+                                  const selected = current.status === opt.value;
+                                  return (
+                                    <button
+                                      key={opt.value}
+                                      type="button"
+                                      onClick={() => updateDraft(emp.id, { status: opt.value })}
+                                      className={`px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors cursor-pointer ${
+                                        selected ? opt.activeClass : opt.idleClass
+                                      }`}
+                                    >
+                                      {opt.value}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </td>
+                            <td className="px-3.5 py-2.5">
+                              <Input
+                                value={current.notes}
+                                onChange={(e) => updateDraft(emp.id, { notes: e.target.value })}
+                                placeholder="Site, late arrival, reason..."
+                                className="min-h-[34px] py-1 text-xs"
+                              />
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </Panel>
         </div>

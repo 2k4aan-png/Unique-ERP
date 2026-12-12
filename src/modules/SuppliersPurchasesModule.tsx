@@ -753,7 +753,7 @@ export function SuppliersPurchasesModule({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 shrink-0 w-full sm:w-auto">
               <Button
                 variant="secondary"
                 size="sm"
@@ -774,7 +774,7 @@ export function SuppliersPurchasesModule({
                 <Plus className="w-3.5 h-3.5" />
                 Add Bill
               </Button>
-              <Button size="sm" onClick={() => openNewPaymentModal(selectedSupplier.id)}>
+              <Button size="sm" className="col-span-2 sm:col-span-1" onClick={() => openNewPaymentModal(selectedSupplier.id)}>
                 <CreditCard className="w-3.5 h-3.5" />
                 Record Payment
               </Button>
@@ -783,22 +783,22 @@ export function SuppliersPurchasesModule({
 
           {/* 3-Card Balance Strip */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <p className="text-xs text-slate-500">Total Billed</p>
-              <p className="text-lg font-bold font-num text-slate-900 mt-1">
+            <div className="bg-white border border-slate-200 rounded-xl p-4 flex items-center justify-between gap-3 sm:block">
+              <p className="text-xs font-medium text-slate-500">Total Billed</p>
+              <p className="text-base sm:text-lg font-bold font-num text-slate-900 sm:mt-1 shrink-0">
                 {formatINR(selectedSupplier.total_purchases)}
               </p>
             </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <p className="text-xs text-slate-500">Total Paid</p>
-              <p className="text-lg font-bold font-num text-emerald-700 mt-1">
+            <div className="bg-white border border-slate-200 rounded-xl p-4 flex items-center justify-between gap-3 sm:block">
+              <p className="text-xs font-medium text-slate-500">Total Paid</p>
+              <p className="text-base sm:text-lg font-bold font-num text-emerald-700 sm:mt-1 shrink-0">
                 {formatINR(selectedSupplier.total_payments)}
               </p>
             </div>
-            <div className="bg-white border border-slate-900/20 rounded-xl p-4">
-              <p className="text-xs text-slate-600 font-medium">Balance Due</p>
+            <div className="bg-white border border-slate-900/20 rounded-xl p-4 flex items-center justify-between gap-3 sm:block">
+              <p className="text-xs text-slate-600 font-semibold">Balance Due</p>
               <p
-                className={`text-lg font-bold font-num mt-1 ${
+                className={`text-base sm:text-lg font-bold font-num sm:mt-1 shrink-0 ${
                   selectedSupplier.balance_due > 0 ? 'text-amber-700' : 'text-emerald-700'
                 }`}
               >
@@ -840,7 +840,84 @@ export function SuppliersPurchasesModule({
                 </div>
               </div>
             ) : (
-              <div className="overflow-x-auto border border-slate-200 rounded-lg">
+              <>
+                {/* Mobile Supplier Ledger Cards */}
+                <div className="md:hidden space-y-3">
+                  {supplierLedger.map((row) => (
+                    <div
+                      key={`m_${row.kind}_${row.id}`}
+                      className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-2.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-xs font-num text-slate-500">{formatDateDDMMYYYY(row.date)}</p>
+                          <p className="text-sm font-semibold text-slate-900 mt-0.5 break-words">{row.description}</p>
+                          {[row.refNo, row.subDetail].filter(Boolean).length > 0 && (
+                            <p className="text-xs text-slate-500 mt-0.5 break-words">
+                              {[row.refNo, row.subDetail].filter(Boolean).join(' · ')}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              row.kind === 'bill'
+                                ? openEditBillModal(row.raw)
+                                : openEditPaymentModal(row.raw)
+                            }
+                            className="w-9 h-9 inline-flex items-center justify-center text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+                            title="Edit entry"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPendingDelete({
+                                type: row.kind === 'bill' ? 'purchase' : 'payment',
+                                id: row.id,
+                                label: row.refNo,
+                              })
+                            }
+                            className="w-9 h-9 inline-flex items-center justify-center text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
+                            title="Delete entry"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2 pt-2.5 border-t border-slate-100 text-xs font-num">
+                        <div>
+                          <p className="text-[11px] text-slate-500">Bill (+)</p>
+                          <p className="font-semibold text-slate-900 mt-0.5">
+                            {row.debit > 0 ? `+ ${formatINR(row.debit)}` : '—'}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[11px] text-slate-500">Paid (−)</p>
+                          <p className="font-semibold text-emerald-700 mt-0.5">
+                            {row.credit > 0 ? `− ${formatINR(row.credit)}` : '—'}
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <p className="text-[11px] text-slate-500">Balance</p>
+                          <p
+                            className={`font-bold mt-0.5 ${
+                              row.runningBalance > 0 ? 'text-amber-700' : 'text-emerald-700'
+                            }`}
+                          >
+                            {formatINR(row.runningBalance)}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Desktop Running Ledger Table */}
+                <div className="hidden md:block overflow-x-auto border border-slate-200 rounded-lg">
                 <table className="w-full text-left text-xs sm:text-sm border-collapse">
                   <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
                     <tr>
@@ -917,7 +994,8 @@ export function SuppliersPurchasesModule({
                     ))}
                   </tbody>
                 </table>
-              </div>
+                </div>
+              </>
             )}
           </Panel>
         </div>
@@ -925,54 +1003,56 @@ export function SuppliersPurchasesModule({
         /* ---------- SUPPLIERS OVERVIEW ---------- */
         <>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <p className="text-xs text-slate-500">Total Supplier Bills</p>
-              <p className="text-lg font-bold font-num text-slate-900 mt-1">{formatINR(totalAllBilled)}</p>
+            <div className="bg-white border border-slate-200 rounded-xl p-4 flex items-center justify-between gap-3 sm:block">
+              <p className="text-xs font-medium text-slate-500">Total Supplier Bills</p>
+              <p className="text-base sm:text-lg font-bold font-num text-slate-900 sm:mt-1 shrink-0">{formatINR(totalAllBilled)}</p>
             </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <p className="text-xs text-slate-500">Total Paid to Suppliers</p>
-              <p className="text-lg font-bold font-num text-emerald-700 mt-1">{formatINR(totalAllPaid)}</p>
+            <div className="bg-white border border-slate-200 rounded-xl p-4 flex items-center justify-between gap-3 sm:block">
+              <p className="text-xs font-medium text-slate-500">Total Paid to Suppliers</p>
+              <p className="text-base sm:text-lg font-bold font-num text-emerald-700 sm:mt-1 shrink-0">{formatINR(totalAllPaid)}</p>
             </div>
-            <div className="bg-white border border-slate-900/20 rounded-xl p-4">
-              <p className="text-xs text-slate-600 font-medium">Total Balance Payable</p>
-              <p className={`text-lg font-bold font-num mt-1 ${totalAllDue > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
+            <div className="bg-white border border-slate-900/20 rounded-xl p-4 flex items-center justify-between gap-3 sm:block">
+              <p className="text-xs text-slate-600 font-semibold">Total Balance Payable</p>
+              <p className={`text-base sm:text-lg font-bold font-num sm:mt-1 shrink-0 ${totalAllDue > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
                 {formatINR(totalAllDue)}
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="inline-flex p-1 bg-slate-200/70 rounded-lg">
-              <button
-                type="button"
-                onClick={() => setTab('suppliers')}
-                className={`px-3.5 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-                  tab === 'suppliers' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Suppliers ({suppliers.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab('purchases')}
-                className={`px-3.5 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-                  tab === 'purchases' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Purchase Bills ({purchases.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab('payments')}
-                className={`px-3.5 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-                  tab === 'payments' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Payments ({payments.length})
-              </button>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="overflow-x-auto no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0">
+              <div className="inline-flex flex-nowrap p-1 bg-slate-200/70 rounded-lg min-w-max gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => setTab('suppliers')}
+                  className={`px-3.5 py-2 sm:py-1.5 text-xs font-medium rounded-md cursor-pointer whitespace-nowrap transition-colors ${
+                    tab === 'suppliers' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Suppliers ({suppliers.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab('purchases')}
+                  className={`px-3.5 py-2 sm:py-1.5 text-xs font-medium rounded-md cursor-pointer whitespace-nowrap transition-colors ${
+                    tab === 'purchases' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Purchase Bills ({purchases.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab('payments')}
+                  className={`px-3.5 py-2 sm:py-1.5 text-xs font-medium rounded-md cursor-pointer whitespace-nowrap transition-colors ${
+                    tab === 'payments' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Payments ({payments.length})
+                </button>
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
               <Button
                 variant="secondary"
                 size="sm"
@@ -1188,8 +1268,8 @@ export function SuppliersPurchasesModule({
               </Button>
             </div>
             {purLines.map((ln, idx) => (
-              <div key={idx} className="grid grid-cols-12 gap-2 items-center">
-                <div className="col-span-7 sm:col-span-8">
+              <div key={idx} className="grid grid-cols-12 gap-2 items-center p-2.5 sm:p-0 rounded-lg border border-slate-200 sm:border-0 bg-slate-50/50 sm:bg-transparent">
+                <div className="col-span-12 sm:col-span-8">
                   <Input
                     placeholder="e.g., 12mm Toughened Glass / Aluminium Sections"
                     value={ln.description}
@@ -1199,7 +1279,7 @@ export function SuppliersPurchasesModule({
                     required
                   />
                 </div>
-                <div className="col-span-4 sm:col-span-3">
+                <div className={purLines.length > 1 ? 'col-span-9 sm:col-span-3' : 'col-span-12 sm:col-span-4'}>
                   <Input
                     type="number"
                     step="0.01"
@@ -1209,21 +1289,22 @@ export function SuppliersPurchasesModule({
                     onChange={(e) =>
                       setPurLines(purLines.map((x, i) => (i === idx ? { ...x, amount: e.target.value } : x)))
                     }
+                    className="font-num"
                     required
                   />
                 </div>
-                <div className="col-span-1 flex justify-end">
-                  {purLines.length > 1 && (
+                {purLines.length > 1 && (
+                  <div className="col-span-3 sm:col-span-1 flex justify-end">
                     <button
                       type="button"
                       onClick={() => setPurLines(purLines.filter((_, i) => i !== idx))}
-                      className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                      className="w-10 h-10 sm:w-8 sm:h-8 inline-flex items-center justify-center text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
                       title="Remove line"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <Trash2 className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                     </button>
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -1283,10 +1364,11 @@ export function SuppliersPurchasesModule({
             />
           </div>
 
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
             <Button
               type="button"
               variant="secondary"
+              className="w-full sm:w-auto"
               onClick={() => {
                 setShowPurModal(false);
                 setEditingPurId('');
@@ -1294,7 +1376,7 @@ export function SuppliersPurchasesModule({
             >
               Cancel
             </Button>
-            <Button type="submit" disabled={submitting}>
+            <Button type="submit" className="w-full sm:w-auto" disabled={submitting}>
               {submitting ? 'Saving...' : editingPurId ? 'Update Bill' : 'Save Purchase Bill'}
             </Button>
           </div>

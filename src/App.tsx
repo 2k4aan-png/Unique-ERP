@@ -170,12 +170,12 @@ export default function App() {
 
       {/* Left Sidebar Navigation */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-60 sm:w-64 bg-[#0F172A] text-slate-100 flex flex-col border-r border-slate-800/80 transition-transform duration-200 lg:static lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 w-72 sm:w-64 bg-[#0F172A] text-slate-100 flex flex-col border-r border-slate-800/80 transition-transform duration-200 lg:static lg:translate-x-0 ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
         <div className="h-[3px] w-full bg-[#15803D] shrink-0" />
-        <div className="px-4 py-3.5 sm:px-5 sm:py-4 border-b border-slate-800/90 flex items-center justify-between gap-2">
+        <div className="px-4 py-4 sm:px-5 border-b border-slate-800/90 flex items-center justify-between gap-2">
           <UniqueBrandLockup
             prefix={settings.brandPrefix || 'Unique'}
             suffix={settings.brandSuffix || 'ALUMINIUM & INTERIORS'}
@@ -184,14 +184,14 @@ export default function App() {
           <button
             type="button"
             onClick={() => setMobileMenuOpen(false)}
-            className="lg:hidden p-1 rounded text-slate-400 hover:text-white cursor-pointer shrink-0"
+            className="lg:hidden min-h-[40px] min-w-[40px] -mr-1.5 flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer shrink-0"
             aria-label="Close navigation"
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5" />
           </button>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-2.5 sm:px-3 py-3 pb-20 lg:pb-3 space-y-0.5">
+        <nav className="flex-1 overflow-y-auto px-3 py-3 pb-20 lg:pb-3 space-y-1">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeNav === item.id;
@@ -200,7 +200,7 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => handleNavigate(item.id)}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 sm:py-2.5 rounded-lg text-xs sm:text-sm font-medium transition-all duration-150 ease-out active:scale-[0.98] text-left cursor-pointer ${
+                className={`w-full min-h-[44px] lg:min-h-[40px] flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-all duration-150 ease-out active:scale-[0.98] text-left cursor-pointer ${
                   active
                     ? 'bg-[#15803D] text-white shadow-sm'
                     : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
@@ -222,32 +222,27 @@ export default function App() {
       {/* Main Content Workspace */}
       <div className="flex-1 min-w-0 flex flex-col min-h-screen">
         <header className="sticky top-0 z-20 bg-white/95 backdrop-blur-sm border-b border-slate-200">
-          <div className="px-3 sm:px-6 h-12 sm:h-14 flex items-center justify-between gap-2.5">
+          <div className="px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
-                className="lg:hidden p-1.5 -ml-1 rounded-lg text-slate-700 hover:bg-slate-100 cursor-pointer"
+                className="lg:hidden min-h-[44px] min-w-[44px] -ml-2 flex items-center justify-center rounded-lg text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
                 aria-label="Open navigation"
               >
-                <Menu className="w-4 h-4" />
+                <Menu className="w-5 h-5" />
               </button>
-              <UniqueBrandMark theme="light" className="w-6 h-6 shrink-0 lg:hidden" />
-              <div className="min-w-0">
-                <h2 className="text-xs sm:text-base font-semibold text-[#0F172A] truncate leading-tight">
-                  {currentNavMeta.label}
-                </h2>
-                <p className="text-[10px] font-semibold tracking-wider uppercase text-[#15803D] truncate lg:hidden leading-tight">
-                  {settings.brandPrefix || 'Unique'} {settings.brandSuffix || 'ALUMINIUM & INTERIORS'}
-                </p>
-              </div>
+              <UniqueBrandMark theme="light" className="w-7 h-7 shrink-0 lg:hidden" />
+              <h2 className="text-base font-semibold text-[#0F172A] truncate leading-none">
+                {currentNavMeta.label}
+              </h2>
             </div>
           </div>
 
-          {/* Mobile Top Quick-Tab Strip (avoids bottom-right floating host badges) */}
+          {/* Mobile Quick-Tab Strip (spacious single-line touch targets) */}
           <nav
             aria-label="Mobile quick navigation"
-            className="lg:hidden border-t border-slate-100 px-2 py-1.5 flex items-center gap-1 overflow-x-auto no-scrollbar"
+            className="lg:hidden border-t border-slate-100 px-4 py-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar"
           >
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
@@ -257,10 +252,10 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => handleNavigate(item.id)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 transition-all duration-150 ease-out active:scale-[0.96] cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-all duration-150 ease-out active:scale-[0.97] cursor-pointer ${
                     active
                       ? 'bg-[#0F172A] text-white shadow-xs'
-                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                      : 'text-slate-600 bg-slate-50 hover:bg-slate-100 hover:text-slate-900'
                   }`}
                 >
                   <Icon className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-[#4ADE80]' : 'text-slate-500'}`} />
@@ -271,7 +266,7 @@ export default function App() {
           </nav>
         </header>
 
-        <main className="flex-1 p-2.5 sm:p-6 pb-24 lg:pb-6 max-w-[1600px] w-full mx-auto">
+        <main className="flex-1 px-4 py-4 sm:p-6 pb-24 lg:pb-8 max-w-[1600px] w-full mx-auto">
           <div key={activeNav} className="animate-tab-enter">
           {activeNav === 'dashboard' ? (
             <DashboardModule onNavigate={handleNavigate} />

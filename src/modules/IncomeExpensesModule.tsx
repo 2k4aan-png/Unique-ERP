@@ -423,41 +423,41 @@ export function IncomeExpensesModule({
         title="Daily Cash Movement Summary"
         subtitle="Auto-captured window & hardware collections alongside manual other income and operating expenses"
         action={
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 w-full sm:w-auto">
             <input
               type="date"
               value={summaryDate}
               onChange={(e) => setSummaryDate(e.target.value)}
-              className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-num text-slate-900"
+              className="flex-1 sm:flex-initial min-h-[42px] sm:min-h-[36px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-base sm:text-xs font-num text-slate-900"
             />
-            <Button variant="secondary" size="sm" onClick={loadData} disabled={loading}>
+            <Button variant="secondary" size="sm" onClick={loadData} disabled={loading} className="shrink-0">
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               Refresh
             </Button>
           </div>
         }
       >
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
-          <div className="border border-slate-200 rounded-lg p-3.5">
+        <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
+          <div className="border border-slate-200 rounded-lg p-3.5 flex items-center justify-between gap-3 sm:block">
             <p className="text-xs font-medium text-slate-500">Window Collections</p>
-            <p className="text-lg font-semibold font-num text-slate-900 mt-1">{formatINR(daily.windowCollections)}</p>
+            <p className="text-base sm:text-lg font-semibold font-num text-slate-900 sm:mt-1 shrink-0">{formatINR(daily.windowCollections)}</p>
           </div>
-          <div className="border border-slate-200 rounded-lg p-3.5">
+          <div className="border border-slate-200 rounded-lg p-3.5 flex items-center justify-between gap-3 sm:block">
             <p className="text-xs font-medium text-slate-500">Hardware Collections</p>
-            <p className="text-lg font-semibold font-num text-slate-900 mt-1">{formatINR(daily.hardwareCollections)}</p>
+            <p className="text-base sm:text-lg font-semibold font-num text-slate-900 sm:mt-1 shrink-0">{formatINR(daily.hardwareCollections)}</p>
           </div>
-          <div className="border border-slate-200 rounded-lg p-3.5">
+          <div className="border border-slate-200 rounded-lg p-3.5 flex items-center justify-between gap-3 sm:block">
             <p className="text-xs font-medium text-slate-500">Other Income</p>
-            <p className="text-lg font-semibold font-num text-slate-900 mt-1">{formatINR(daily.otherIncome)}</p>
+            <p className="text-base sm:text-lg font-semibold font-num text-slate-900 sm:mt-1 shrink-0">{formatINR(daily.otherIncome)}</p>
           </div>
-          <div className="border border-slate-200 rounded-lg p-3.5">
+          <div className="border border-slate-200 rounded-lg p-3.5 flex items-center justify-between gap-3 sm:block">
             <p className="text-xs font-medium text-slate-500">Total Expenses</p>
-            <p className="text-lg font-semibold font-num text-red-700 mt-1">{formatINR(daily.totalExpenses)}</p>
+            <p className="text-base sm:text-lg font-semibold font-num text-red-700 sm:mt-1 shrink-0">{formatINR(daily.totalExpenses)}</p>
           </div>
-          <div className="border border-slate-200 rounded-lg p-3.5 bg-slate-50">
-            <p className="text-xs font-medium text-slate-600">Net Cash Movement</p>
+          <div className="border border-slate-200 rounded-lg p-3.5 bg-slate-50 sm:col-span-2 lg:col-span-1 flex items-center justify-between gap-3 sm:block">
+            <p className="text-xs font-semibold text-slate-600">Net Cash Movement</p>
             <p
-              className={`text-lg font-bold font-num mt-1 ${
+              className={`text-base sm:text-lg font-bold font-num sm:mt-1 shrink-0 ${
                 daily.netCashMovement >= 0 ? 'text-emerald-700' : 'text-red-700'
               }`}
             >
@@ -476,12 +476,12 @@ export function IncomeExpensesModule({
             : 'Window project payments and Hardware counter receipts post here automatically.'
         }
         action={
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex rounded-lg border border-slate-300 bg-slate-50 p-0.5">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 w-full sm:w-auto">
+            <div className="grid grid-cols-2 sm:inline-flex rounded-lg border border-slate-300 bg-slate-50 p-0.5 w-full sm:w-auto">
               <button
                 type="button"
                 onClick={() => setTab('expenses')}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
+                className={`px-3 py-2 sm:py-1.5 text-xs font-semibold rounded-md cursor-pointer text-center transition-colors ${
                   tab === 'expenses' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:text-slate-900'
                 }`}
               >
@@ -490,56 +490,58 @@ export function IncomeExpensesModule({
               <button
                 type="button"
                 onClick={() => setTab('income')}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
+                className={`px-3 py-2 sm:py-1.5 text-xs font-semibold rounded-md cursor-pointer text-center transition-colors ${
                   tab === 'income' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:text-slate-900'
                 }`}
               >
                 Income ({income.length})
               </button>
             </div>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => {
-                setEditingIncId('');
-                setIncForm({
-                  entry_date: todayISO(),
-                  category: 'Other income',
-                  party_name: '',
-                  description: '',
-                  amount: '',
-                  payment_method: settings.paymentMethods[0] || 'Cash',
-                  reference_no: '',
-                  notes: '',
-                });
-                setShowIncomeModal(true);
-              }}
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Other Income
-            </Button>
-            <Button
-              size="sm"
-              onClick={() => {
-                setEditingExpId('');
-                setExpMode('SIMPLE');
-                setExpForm({
-                  entry_date: todayISO(),
-                  category: 'Transportation',
-                  payee_name: '',
-                  description: '',
-                  payment_method: settings.paymentMethods[0] || 'Cash',
-                  reference_no: '',
-                  project_id: '',
-                  amount: '',
-                  notes: '',
-                });
-                setShowExpenseModal(true);
-              }}
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Add Expense
-            </Button>
+            <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setEditingIncId('');
+                  setIncForm({
+                    entry_date: todayISO(),
+                    category: 'Other income',
+                    party_name: '',
+                    description: '',
+                    amount: '',
+                    payment_method: settings.paymentMethods[0] || 'Cash',
+                    reference_no: '',
+                    notes: '',
+                  });
+                  setShowIncomeModal(true);
+                }}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Other Income
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => {
+                  setEditingExpId('');
+                  setExpMode('SIMPLE');
+                  setExpForm({
+                    entry_date: todayISO(),
+                    category: 'Transportation',
+                    payee_name: '',
+                    description: '',
+                    payment_method: settings.paymentMethods[0] || 'Cash',
+                    reference_no: '',
+                    project_id: '',
+                    amount: '',
+                    notes: '',
+                  });
+                  setShowExpenseModal(true);
+                }}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add Expense
+              </Button>
+            </div>
           </div>
         }
       >

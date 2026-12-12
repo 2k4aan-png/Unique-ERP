@@ -1167,101 +1167,193 @@ export function PayrollModule({
                 </div>
               </div>
             ) : (
-              <div className="overflow-x-auto border border-slate-200 rounded-lg">
-                <table className="w-full text-left text-xs sm:text-sm border-collapse">
-                  <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
-                    <tr>
-                      <th className="px-3.5 py-2.5 font-semibold whitespace-nowrap">Date</th>
-                      <th className="px-3.5 py-2.5 font-semibold">Site / Work Breakdown or Payment</th>
-                      <th className="px-3.5 py-2.5 font-semibold text-right whitespace-nowrap">Earned (+)</th>
-                      <th className="px-3.5 py-2.5 font-semibold text-right whitespace-nowrap">Paid (−)</th>
-                      <th className="px-3.5 py-2.5 font-semibold text-right whitespace-nowrap">Balance</th>
-                      <th className="px-3.5 py-2.5 font-semibold text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 bg-white">
-                    {workerLedger.map((row) => (
-                      <tr key={`${row.kind}_${row.id}`} className="hover:bg-slate-50/80">
-                        <td className="px-3.5 py-3 font-num text-xs text-slate-600 whitespace-nowrap align-top">
-                          {formatDateDDMMYYYY(row.date)}
-                        </td>
-                        <td className="px-3.5 py-3 align-top">
-                          <p className="font-medium text-slate-900">{row.title}</p>
-                          {row.entryType === 'SQFT' && row.lines && row.lines.length > 0 && (
-                            <div className="mt-1 space-y-0.5 text-xs text-slate-600">
-                              {row.lines.map((ln, idx) => (
-                                <p key={idx} className="font-num">
-                                  {ln.product_name} · {ln.sqft} sq.ft × {formatINR(ln.rate)} = {formatINR(ln.amount)}
-                                </p>
-                              ))}
+              <>
+                {/* Mobile Card Ledger View (zero horizontal scrolling on phones) */}
+                <div className="md:hidden divide-y divide-slate-200 border border-slate-200 rounded-xl bg-white overflow-hidden">
+                  {workerLedger.map((row) => (
+                    <div key={`m_${row.kind}_${row.id}`} className="p-3.5 space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-xs font-num text-slate-500">{formatDateDDMMYYYY(row.date)}</p>
+                          <p className="text-sm font-semibold text-slate-900 mt-0.5 leading-snug">{row.title}</p>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              row.kind === 'work' && row.rawWork
+                                ? openEditWorkModal(row.rawWork)
+                                : row.rawPayout && openEditPayoutModal(row.rawPayout)
+                            }
+                            className="min-h-[36px] min-w-[36px] flex items-center justify-center text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+                            title="Edit entry"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPendingDelete({
+                                kind: row.kind,
+                                id: row.id,
+                                label: row.title,
+                              })
+                            }
+                            className="min-h-[36px] min-w-[36px] flex items-center justify-center text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
+                            title="Delete entry"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {row.entryType === 'SQFT' && row.lines && row.lines.length > 0 && (
+                        <div className="rounded-lg bg-slate-50 px-3 py-2 space-y-1 text-xs text-slate-700">
+                          {row.lines.map((ln, idx) => (
+                            <div key={idx} className="flex items-baseline justify-between gap-2">
+                              <span className="min-w-0">
+                                <span className="font-medium text-slate-900">{ln.product_name}</span>{' '}
+                                <span className="font-num text-slate-500">({ln.sqft} × {formatINR(ln.rate)})</span>
+                              </span>
+                              <span className="font-num font-semibold text-slate-900 shrink-0">{formatINR(ln.amount)}</span>
                             </div>
-                          )}
-                          {row.subDetail && <p className="text-xs text-slate-500 mt-0.5">{row.subDetail}</p>}
-                        </td>
-                        <td className="px-3.5 py-3 text-right font-num whitespace-nowrap align-top">
-                          {row.earned > 0 ? (
-                            <span className="font-semibold text-slate-900">+ {formatINR(row.earned)}</span>
-                          ) : (
-                            <span className="text-slate-300">—</span>
-                          )}
-                        </td>
-                        <td className="px-3.5 py-3 text-right font-num whitespace-nowrap align-top">
-                          {row.paid > 0 ? (
-                            <span className="font-semibold text-emerald-700">− {formatINR(row.paid)}</span>
-                          ) : (
-                            <span className="text-slate-300">—</span>
-                          )}
-                        </td>
-                        <td className="px-3.5 py-3 text-right font-num font-bold whitespace-nowrap align-top">
-                          <span
-                            className={
+                          ))}
+                        </div>
+                      )}
+
+                      {row.subDetail && <p className="text-xs text-slate-500 leading-relaxed">{row.subDetail}</p>}
+
+                      <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100 text-xs">
+                        <div>
+                          <p className="text-[11px] text-slate-400">Earned (+)</p>
+                          <p className="font-num font-semibold text-slate-900 mt-0.5">
+                            {row.earned > 0 ? `+ ${formatINR(row.earned)}` : '—'}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[11px] text-slate-400">Paid (−)</p>
+                          <p className="font-num font-semibold text-emerald-700 mt-0.5">
+                            {row.paid > 0 ? `− ${formatINR(row.paid)}` : '—'}
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <p className="text-[11px] text-slate-400">Balance</p>
+                          <p
+                            className={`font-num font-bold mt-0.5 ${
                               row.runningBalance > 0
                                 ? 'text-amber-700'
                                 : row.runningBalance < 0
                                 ? 'text-blue-700'
                                 : 'text-emerald-700'
-                            }
+                            }`}
                           >
                             {row.runningBalance < 0
                               ? `Adv ${formatINR(Math.abs(row.runningBalance))}`
                               : formatINR(row.runningBalance)}
-                          </span>
-                        </td>
-                        <td className="px-3.5 py-3 text-right whitespace-nowrap align-top">
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                row.kind === 'work' && row.rawWork
-                                  ? openEditWorkModal(row.rawWork)
-                                  : row.rawPayout && openEditPayoutModal(row.rawPayout)
-                              }
-                              className="p-1.5 text-slate-600 hover:bg-slate-100 rounded cursor-pointer"
-                              title="Edit entry"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setPendingDelete({
-                                  kind: row.kind,
-                                  id: row.id,
-                                  label: row.title,
-                                })
-                              }
-                              className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
-                              title="Delete entry"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </td>
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Desktop Table Ledger View */}
+                <div className="hidden md:block overflow-x-auto border border-slate-200 rounded-lg">
+                  <table className="w-full text-left text-xs sm:text-sm border-collapse">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                      <tr>
+                        <th className="px-3.5 py-2.5 font-semibold whitespace-nowrap">Date</th>
+                        <th className="px-3.5 py-2.5 font-semibold">Site / Work Breakdown or Payment</th>
+                        <th className="px-3.5 py-2.5 font-semibold text-right whitespace-nowrap">Earned (+)</th>
+                        <th className="px-3.5 py-2.5 font-semibold text-right whitespace-nowrap">Paid (−)</th>
+                        <th className="px-3.5 py-2.5 font-semibold text-right whitespace-nowrap">Balance</th>
+                        <th className="px-3.5 py-2.5 font-semibold text-right">Actions</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 bg-white">
+                      {workerLedger.map((row) => (
+                        <tr key={`${row.kind}_${row.id}`} className="hover:bg-slate-50/80">
+                          <td className="px-3.5 py-3 font-num text-xs text-slate-600 whitespace-nowrap align-top">
+                            {formatDateDDMMYYYY(row.date)}
+                          </td>
+                          <td className="px-3.5 py-3 align-top">
+                            <p className="font-medium text-slate-900">{row.title}</p>
+                            {row.entryType === 'SQFT' && row.lines && row.lines.length > 0 && (
+                              <div className="mt-1 space-y-0.5 text-xs text-slate-600">
+                                {row.lines.map((ln, idx) => (
+                                  <p key={idx} className="font-num">
+                                    {ln.product_name} · {ln.sqft} sq.ft × {formatINR(ln.rate)} = {formatINR(ln.amount)}
+                                  </p>
+                                ))}
+                              </div>
+                            )}
+                            {row.subDetail && <p className="text-xs text-slate-500 mt-0.5">{row.subDetail}</p>}
+                          </td>
+                          <td className="px-3.5 py-3 text-right font-num whitespace-nowrap align-top">
+                            {row.earned > 0 ? (
+                              <span className="font-semibold text-slate-900">+ {formatINR(row.earned)}</span>
+                            ) : (
+                              <span className="text-slate-300">—</span>
+                            )}
+                          </td>
+                          <td className="px-3.5 py-3 text-right font-num whitespace-nowrap align-top">
+                            {row.paid > 0 ? (
+                              <span className="font-semibold text-emerald-700">− {formatINR(row.paid)}</span>
+                            ) : (
+                              <span className="text-slate-300">—</span>
+                            )}
+                          </td>
+                          <td className="px-3.5 py-3 text-right font-num font-bold whitespace-nowrap align-top">
+                            <span
+                              className={
+                                row.runningBalance > 0
+                                  ? 'text-amber-700'
+                                  : row.runningBalance < 0
+                                  ? 'text-blue-700'
+                                  : 'text-emerald-700'
+                              }
+                            >
+                              {row.runningBalance < 0
+                                ? `Adv ${formatINR(Math.abs(row.runningBalance))}`
+                                : formatINR(row.runningBalance)}
+                            </span>
+                          </td>
+                          <td className="px-3.5 py-3 text-right whitespace-nowrap align-top">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  row.kind === 'work' && row.rawWork
+                                    ? openEditWorkModal(row.rawWork)
+                                    : row.rawPayout && openEditPayoutModal(row.rawPayout)
+                                }
+                                className="p-1.5 text-slate-600 hover:bg-slate-100 rounded cursor-pointer"
+                                title="Edit entry"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPendingDelete({
+                                    kind: row.kind,
+                                    id: row.id,
+                                    label: row.title,
+                                  })
+                                }
+                                className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                                title="Delete entry"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </Panel>
         </div>
@@ -1269,17 +1361,17 @@ export function PayrollModule({
         /* ---------- PAYROLL OVERVIEW DIRECTORY ---------- */
         <>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
+            <div className="bg-white border border-slate-200 rounded-xl p-4 flex items-center justify-between sm:block gap-3">
               <p className="text-xs text-slate-500">Total Work Earned</p>
-              <p className="text-lg font-bold font-num text-slate-900 mt-1">{formatINR(totalEarnedAll)}</p>
+              <p className="text-lg font-bold font-num text-slate-900 sm:mt-1">{formatINR(totalEarnedAll)}</p>
             </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
+            <div className="bg-white border border-slate-200 rounded-xl p-4 flex items-center justify-between sm:block gap-3">
               <p className="text-xs text-slate-500">Total Paid Out</p>
-              <p className="text-lg font-bold font-num text-emerald-700 mt-1">{formatINR(totalPaidAll)}</p>
+              <p className="text-lg font-bold font-num text-emerald-700 sm:mt-1">{formatINR(totalPaidAll)}</p>
             </div>
-            <div className="bg-white border border-slate-900/20 rounded-xl p-4">
+            <div className="bg-white border border-slate-900/20 rounded-xl p-4 flex items-center justify-between sm:block gap-3">
               <p className="text-xs text-slate-600 font-medium">Total Balance Left to Pay</p>
-              <p className={`text-lg font-bold font-num mt-1 ${totalBalanceAll > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
+              <p className={`text-lg font-bold font-num sm:mt-1 ${totalBalanceAll > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
                 {formatINR(Math.max(0, totalBalanceAll))}
               </p>
             </div>
@@ -1289,58 +1381,60 @@ export function PayrollModule({
             title="Payroll Ledger"
             subtitle="Group employees into a Team under one Team Head to pay the whole team through him, or track individual employees and Piecework / Fitting workers."
             action={
-              <div className="flex flex-wrap items-center gap-2">
-                <Button variant="secondary" size="sm" onClick={openCreateTeamModal}>
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto">
+                <Button variant="secondary" size="sm" onClick={openCreateTeamModal} className="w-full sm:w-auto">
                   <Users className="w-3.5 h-3.5" />
                   Create Team
                 </Button>
-                <Button variant="secondary" size="sm" onClick={openAddWorkerModal}>
+                <Button variant="secondary" size="sm" onClick={openAddWorkerModal} className="w-full sm:w-auto">
                   <UserPlus className="w-3.5 h-3.5" />
-                  Add Piecework / Fitting Worker
+                  Add Piecework
                 </Button>
-                <Button variant="secondary" size="sm" onClick={() => openAddWorkModal()}>
+                <Button variant="secondary" size="sm" onClick={() => openAddWorkModal()} className="w-full sm:w-auto">
                   <Plus className="w-3.5 h-3.5" />
                   Add Work
                 </Button>
-                <Button size="sm" onClick={() => openAddPayoutModal()}>
+                <Button size="sm" onClick={() => openAddPayoutModal()} className="w-full sm:w-auto">
                   <CreditCard className="w-3.5 h-3.5" />
                   Record Payment
                 </Button>
               </div>
             }
           >
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-              <div className="inline-flex flex-wrap p-1 bg-slate-200/70 rounded-lg">
-                {(
-                  [
-                    ['ALL', `All (${workers.length})`],
-                    ['TEAM', `Teams (${teamWorkers.length})`],
-                    ['STAFF', `Individual Employees (${staffWorkers.length})`],
-                    ['PIECEWORK', `Piecework / Fitting (${pieceworkWorkers.length})`],
-                  ] as const
-                ).map(([key, label]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => setDirectoryTab(key)}
-                    className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors ${
-                      directoryTab === key
-                        ? 'bg-white text-slate-900 shadow-sm'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
+            <div className="mb-4 space-y-2">
+              <div className="overflow-x-auto no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0">
+                <div className="inline-flex flex-nowrap p-1 bg-slate-200/70 rounded-lg min-w-max">
+                  {(
+                    [
+                      ['ALL', `All (${workers.length})`],
+                      ['TEAM', `Teams (${teamWorkers.length})`],
+                      ['STAFF', `Employees (${staffWorkers.length})`],
+                      ['PIECEWORK', `Piecework / Fitting (${pieceworkWorkers.length})`],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setDirectoryTab(key)}
+                      className={`px-3 py-2 sm:py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors whitespace-nowrap ${
+                        directoryTab === key
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
               </div>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-slate-500 leading-relaxed">
                 {directoryTab === 'TEAM'
                   ? 'Pay only the Team Head as a whole — teammates are automatically folded under him.'
                   : directoryTab === 'STAFF'
                   ? 'Employees from Attendance → Employees not assigned to a team.'
                   : directoryTab === 'PIECEWORK'
                   ? 'Fitting & piecework workers only (not included in Daily Attendance).'
-                  : 'Click any name to open their running account ledger.'}
+                  : 'Tap any name to open their running account ledger.'}
               </p>
             </div>
 
@@ -1962,11 +2056,14 @@ export function PayrollModule({
                           + Add Product Line
                         </Button>
                       </div>
-                      <div className="space-y-2">
+                      <div className="space-y-3 sm:space-y-2">
                         {site.sqftLines.map((ln, idx) => {
                           const lineTotal = (Number(ln.sqft) || 0) * (Number(ln.rate) || 0);
                           return (
-                            <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                            <div
+                              key={idx}
+                              className="grid grid-cols-12 gap-2.5 sm:gap-2 items-center p-3 sm:p-0 rounded-lg sm:rounded-none border sm:border-0 border-slate-200 bg-white sm:bg-transparent"
+                            >
                               <div className="col-span-12 sm:col-span-5">
                                 <Input
                                   placeholder="e.g., 3-Track Sliding Window"
@@ -1982,7 +2079,7 @@ export function PayrollModule({
                                   required
                                 />
                               </div>
-                              <div className="col-span-4 sm:col-span-2">
+                              <div className="col-span-6 sm:col-span-2">
                                 <Input
                                   type="number"
                                   step="0.01"
@@ -2000,7 +2097,7 @@ export function PayrollModule({
                                   required
                                 />
                               </div>
-                              <div className="col-span-4 sm:col-span-2">
+                              <div className="col-span-6 sm:col-span-2">
                                 <Input
                                   type="number"
                                   step="0.01"
@@ -2018,10 +2115,11 @@ export function PayrollModule({
                                   required
                                 />
                               </div>
-                              <div className="col-span-3 sm:col-span-2 text-right font-num text-xs font-semibold text-slate-900">
-                                {formatINR(lineTotal)}
+                              <div className="col-span-8 sm:col-span-2 flex sm:block items-center justify-between sm:text-right font-num text-xs font-semibold text-slate-900">
+                                <span className="sm:hidden text-slate-500 font-sans font-normal">Line total</span>
+                                <span>{formatINR(lineTotal)}</span>
                               </div>
-                              <div className="col-span-1 flex justify-end">
+                              <div className="col-span-4 sm:col-span-1 flex justify-end">
                                 {site.sqftLines.length > 1 && (
                                   <button
                                     type="button"
@@ -2031,10 +2129,11 @@ export function PayrollModule({
                                         sqftLines: s.sqftLines.filter((_, i) => i !== idx),
                                       }))
                                     }
-                                    className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                                    className="inline-flex items-center gap-1 px-2 py-1.5 sm:p-1.5 text-xs text-red-600 hover:bg-red-50 rounded cursor-pointer"
                                     title="Remove line"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
+                                    <span className="sm:hidden">Remove</span>
                                   </button>
                                 )}
                               </div>
@@ -2043,7 +2142,7 @@ export function PayrollModule({
                         })}
                       </div>
 
-                      <div className="flex items-center justify-between rounded-lg bg-white border border-slate-200 px-3.5 py-2 text-xs">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 rounded-lg bg-white border border-slate-200 px-3.5 py-2.5 text-xs">
                         <span className="text-slate-600 font-num">
                           Site Area: <strong className="text-slate-900">{siteTotals.area.toFixed(2)} sq.ft</strong>
                         </span>
@@ -2059,21 +2158,21 @@ export function PayrollModule({
                   {site.entry_type === 'DAY' && (
                     <div className="space-y-3 pt-2 border-t border-slate-200/80">
                       {workTargetWorker?.worker_category !== 'PIECEWORK' && (
-                        <div className="rounded-lg bg-white border border-slate-200 p-3 space-y-2">
+                        <div className="rounded-lg bg-white border border-slate-200 p-3.5 space-y-2.5">
                           <p className="text-xs font-medium text-slate-700">Optional: Pull days from Attendance register</p>
-                          <div className="flex flex-wrap items-center gap-2">
+                          <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2">
                             <Input
                               type="date"
                               value={attFrom}
                               onChange={(e) => setAttFrom(e.target.value)}
-                              className="w-36"
+                              className="w-full sm:w-36"
                             />
-                            <span className="text-xs text-slate-500">to</span>
+                            <span className="hidden sm:inline text-xs text-slate-500">to</span>
                             <Input
                               type="date"
                               value={attTo}
                               onChange={(e) => setAttTo(e.target.value)}
-                              className="w-36"
+                              className="w-full sm:w-36"
                             />
                             <Button
                               type="button"
@@ -2081,6 +2180,7 @@ export function PayrollModule({
                               size="sm"
                               onClick={() => handlePullAttendanceDays(site.key)}
                               disabled={pullingAttKey === site.key}
+                              className="w-full sm:w-auto"
                             >
                               <CalendarCheck className="w-3.5 h-3.5" />
                               {pullingAttKey === site.key ? 'Checking...' : 'Pull from Attendance'}
@@ -2135,7 +2235,7 @@ export function PayrollModule({
                         </div>
                         <div>
                           <FieldLabel>Calculated Total</FieldLabel>
-                          <div className="h-9 flex items-center px-3 rounded-lg bg-slate-100 font-num font-bold text-slate-900 text-sm">
+                          <div className="min-h-[44px] sm:min-h-[38px] flex items-center px-3.5 rounded-lg bg-slate-100 font-num font-bold text-slate-900 text-sm">
                             {formatINR(siteTotals.total)}
                           </div>
                         </div>
@@ -2188,7 +2288,7 @@ export function PayrollModule({
             <button
               type="button"
               onClick={handleAddAnotherSite}
-              className="w-full py-2.5 px-4 rounded-xl border border-dashed border-slate-300 hover:border-slate-500 hover:bg-slate-50 text-xs font-semibold text-slate-700 hover:text-slate-950 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+              className="w-full min-h-[44px] py-2.5 px-4 rounded-xl border border-dashed border-slate-300 hover:border-slate-500 hover:bg-slate-50 text-xs font-semibold text-slate-700 hover:text-slate-950 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               <span>Add Another Site</span>
@@ -2197,7 +2297,7 @@ export function PayrollModule({
 
           {/* Combined Grand Total Summary (Shown cleanly whenever 2+ sites are added) */}
           {!editingWorkId && siteDrafts.length > 1 && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-900 text-white px-4 py-3 text-xs">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 rounded-xl bg-slate-900 text-white px-4 py-3 text-xs">
               <span className="font-medium">
                 {siteDrafts.length} Sites Ready to Save
                 {batchSummary.totalArea > 0 ? (
@@ -2210,7 +2310,7 @@ export function PayrollModule({
             </div>
           )}
 
-          <div className="flex justify-end gap-2 pt-1">
+          <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-1">
             <Button
               type="button"
               variant="secondary"
@@ -2218,10 +2318,11 @@ export function PayrollModule({
                 setShowWorkModal(false);
                 setEditingWorkId('');
               }}
+              className="w-full sm:w-auto"
             >
               Cancel
             </Button>
-            <Button type="submit" disabled={submitting}>
+            <Button type="submit" disabled={submitting} className="w-full sm:w-auto">
               {submitting
                 ? 'Saving...'
                 : editingWorkId

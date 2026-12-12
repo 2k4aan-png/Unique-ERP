@@ -974,31 +974,31 @@ export function ClientsProjectsModule({
         </div>
 
         {/* Project Financial Strip */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4">
-            <p className="text-xs text-slate-500">Manual Rough Est.</p>
-            <p className="text-sm font-bold text-slate-900 font-num mt-1">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 flex items-center justify-between gap-3 sm:block">
+            <p className="text-xs font-medium text-slate-500">Manual Rough Est.</p>
+            <p className="text-sm font-bold text-slate-900 font-num sm:mt-1 shrink-0">
               {p.rough_estimate ? formatINR(p.rough_estimate) : 'Not entered'}
             </p>
           </div>
-          <div className="bg-white border border-slate-900/20 rounded-xl p-3.5 sm:p-4">
-            <p className="text-xs text-slate-600 font-medium">Total Bill Amount</p>
-            <p className="text-base font-bold text-slate-950 font-num mt-1">{formatINR(billed)}</p>
+          <div className="bg-white border border-slate-900/20 rounded-xl p-3.5 sm:p-4 flex items-center justify-between gap-3 sm:block">
+            <p className="text-xs text-slate-600 font-semibold">Total Bill Amount</p>
+            <p className="text-base font-bold text-slate-950 font-num sm:mt-1 shrink-0">{formatINR(billed)}</p>
           </div>
-          <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4">
-            <p className="text-xs text-slate-500">Total Paid</p>
-            <p className="text-base font-bold text-emerald-700 font-num mt-1">{formatINR(collected)}</p>
+          <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 flex items-center justify-between gap-3 sm:block">
+            <p className="text-xs font-medium text-slate-500">Total Paid</p>
+            <p className="text-base font-bold text-emerald-700 font-num sm:mt-1 shrink-0">{formatINR(collected)}</p>
           </div>
-          <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4">
-            <p className="text-xs text-slate-500">Balance Due</p>
-            <p className={`text-base font-bold font-num mt-1 ${balanceDue > 0 ? 'text-amber-700' : 'text-slate-900'}`}>
+          <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 flex items-center justify-between gap-3 sm:block">
+            <p className="text-xs font-medium text-slate-500">Balance Due</p>
+            <p className={`text-base font-bold font-num sm:mt-1 shrink-0 ${balanceDue > 0 ? 'text-amber-700' : 'text-slate-900'}`}>
               {formatINR(balanceDue)}
             </p>
           </div>
         </div>
 
         {/* Sub-navigation Tabs */}
-        <div className="overflow-x-auto no-scrollbar -mx-3.5 px-3.5 sm:mx-0 sm:px-0">
+        <div className="overflow-x-auto no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0">
           <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg min-w-max">
             {([
               ['overview', 'Summary & Overview'],
@@ -1029,20 +1029,10 @@ export function ClientsProjectsModule({
               title="Bill & Payment Summary"
               subtitle={summaryExtract.sourceLabel}
               action={
-                <div className="flex flex-wrap gap-2">
+                <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full sm:w-auto">
                   <Button variant="secondary" size="sm" onClick={openBillModal}>
                     <Pencil className="w-3.5 h-3.5" />
-                    Update Bill Amount
-                  </Button>
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      setEditingPayId(null);
-                      setShowPayModal(true);
-                    }}
-                  >
-                    <CreditCard className="w-3.5 h-3.5" />
-                    Record Payment
+                    Update Bill
                   </Button>
                   <Button
                     variant="secondary"
@@ -1056,6 +1046,17 @@ export function ClientsProjectsModule({
                   >
                     <Upload className="w-3.5 h-3.5" />
                     Upload PDF
+                  </Button>
+                  <Button
+                    size="sm"
+                    className="col-span-2 sm:col-span-1"
+                    onClick={() => {
+                      setEditingPayId(null);
+                      setShowPayModal(true);
+                    }}
+                  >
+                    <CreditCard className="w-3.5 h-3.5" />
+                    Record Payment
                   </Button>
                 </div>
               }
@@ -1178,32 +1179,32 @@ export function ClientsProjectsModule({
                   ) : (
                     <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg bg-slate-50/50 text-xs">
                       {activePayments.map((pay) => (
-                        <div key={pay.id} className="px-3 py-2 flex items-center justify-between gap-2">
-                          <div>
+                        <div key={pay.id} className="px-3 py-2.5 flex items-start justify-between gap-3">
+                          <div className="min-w-0 leading-relaxed">
                             <span className="font-semibold font-num text-slate-900">{pay.receipt_no}</span>
                             <span className="text-slate-500">
                               {' '}
                               · {pay.payment_category} · {pay.payment_method} · {formatDateDDMMYYYY(pay.payment_date)}
                             </span>
                           </div>
-                          <span className="font-bold font-num text-emerald-700">{formatINR(pay.amount)}</span>
+                          <span className="font-bold font-num text-emerald-700 shrink-0 text-right">{formatINR(pay.amount)}</span>
                         </div>
                       ))}
                     </div>
                   )}
                 </div>
 
-                <div className="rounded-lg bg-slate-50 border border-slate-200 p-3.5 space-y-1.5 text-xs font-num">
+                <div className="rounded-lg bg-slate-50 border border-slate-200 p-3.5 space-y-2 text-xs font-num">
                   {primaryDoc && Number(primaryDoc.basic_value || 0) > 0 && (
-                    <div className="flex justify-between">
-                      <span className="text-slate-600">Quotation Basic Value</span>
-                      <span>{formatINR(primaryDoc.basic_value)}</span>
+                    <div className="flex items-baseline justify-between gap-3">
+                      <span className="text-slate-600 min-w-0">Quotation Basic Value</span>
+                      <span className="shrink-0 text-right">{formatINR(primaryDoc.basic_value)}</span>
                     </div>
                   )}
                   {primaryDoc && (Number(primaryDoc.cgst || 0) > 0 || Number(primaryDoc.igst || 0) > 0) && (
-                    <div className="flex justify-between">
-                      <span className="text-slate-600">GST</span>
-                      <span>
+                    <div className="flex items-baseline justify-between gap-3">
+                      <span className="text-slate-600 min-w-0">GST</span>
+                      <span className="shrink-0 text-right">
                         {formatINR(
                           Number(primaryDoc.cgst || 0) +
                             Number(primaryDoc.sgst || 0) +
@@ -1212,17 +1213,17 @@ export function ClientsProjectsModule({
                       </span>
                     </div>
                   )}
-                  <div className="flex justify-between text-sm font-bold text-slate-950 pt-1 border-t border-slate-200">
-                    <span>Total Bill Amount</span>
-                    <span>{formatINR(billed)}</span>
+                  <div className="flex items-baseline justify-between gap-3 text-sm font-bold text-slate-950 pt-1.5 border-t border-slate-200">
+                    <span className="min-w-0">Total Bill Amount</span>
+                    <span className="shrink-0 text-right">{formatINR(billed)}</span>
                   </div>
-                  <div className="flex justify-between text-emerald-700 font-semibold">
-                    <span>Total Paid</span>
-                    <span>{formatINR(collected)}</span>
+                  <div className="flex items-baseline justify-between gap-3 text-emerald-700 font-semibold">
+                    <span className="min-w-0">Total Paid</span>
+                    <span className="shrink-0 text-right">{formatINR(collected)}</span>
                   </div>
-                  <div className="flex justify-between text-sm font-bold text-amber-800 pt-1 border-t border-slate-200">
-                    <span>Balance Due</span>
-                    <span>{formatINR(balanceDue)}</span>
+                  <div className="flex items-baseline justify-between gap-3 text-sm font-bold text-amber-800 pt-1.5 border-t border-slate-200">
+                    <span className="min-w-0">Balance Due</span>
+                    <span className="shrink-0 text-right">{formatINR(balanceDue)}</span>
                   </div>
                 </div>
               </div>
@@ -1238,26 +1239,26 @@ export function ClientsProjectsModule({
                   </Button>
                 }
               >
-                <div className="space-y-2.5 text-sm">
-                  <div className="flex justify-between py-1.5 border-b border-slate-100">
-                    <span className="text-slate-500">Customer</span>
-                    <span className="font-medium text-slate-900">{projectDetail.customer?.name}</span>
+                <div className="space-y-1 text-sm">
+                  <div className="flex items-baseline justify-between gap-4 py-2 border-b border-slate-100">
+                    <span className="text-slate-500 shrink-0">Customer</span>
+                    <span className="font-medium text-slate-900 text-right break-words min-w-0">{projectDetail.customer?.name}</span>
                   </div>
-                  <div className="flex justify-between py-1.5 border-b border-slate-100">
-                    <span className="text-slate-500">Site Address</span>
-                    <span className="text-slate-800 text-right max-w-xs">{p.site_address || '—'}</span>
+                  <div className="flex items-baseline justify-between gap-4 py-2 border-b border-slate-100">
+                    <span className="text-slate-500 shrink-0">Site Address</span>
+                    <span className="text-slate-800 text-right break-words min-w-0">{p.site_address || '—'}</span>
                   </div>
-                  <div className="flex justify-between py-1.5 border-b border-slate-100">
-                    <span className="text-slate-500">Area / Locality</span>
-                    <span className="text-slate-800">{p.area || '—'}</span>
+                  <div className="flex items-baseline justify-between gap-4 py-2 border-b border-slate-100">
+                    <span className="text-slate-500 shrink-0">Area / Locality</span>
+                    <span className="text-slate-800 text-right break-words min-w-0">{p.area || '—'}</span>
                   </div>
-                  <div className="flex justify-between py-1.5 border-b border-slate-100">
-                    <span className="text-slate-500">Measurement Date</span>
-                    <span className="font-num">{formatDateDDMMYYYY(p.measurement_date)}</span>
+                  <div className="flex items-baseline justify-between gap-4 py-2 border-b border-slate-100">
+                    <span className="text-slate-500 shrink-0">Measurement Date</span>
+                    <span className="font-num text-right shrink-0">{formatDateDDMMYYYY(p.measurement_date)}</span>
                   </div>
-                  <div className="flex justify-between py-1.5">
-                    <span className="text-slate-500">Notes</span>
-                    <span className="text-slate-800 text-right max-w-xs">{p.notes || '—'}</span>
+                  <div className="flex items-baseline justify-between gap-4 py-2">
+                    <span className="text-slate-500 shrink-0">Notes</span>
+                    <span className="text-slate-800 text-right break-words min-w-0">{p.notes || '—'}</span>
                   </div>
                 </div>
               </Panel>
@@ -1696,7 +1697,7 @@ export function ClientsProjectsModule({
               <span className="font-bold">Total Area: {measPreview.totalSqft.toFixed(2)} Sq.Ft.</span>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <FieldLabel>Measurement Date</FieldLabel>
                 <Input type="date" value={measForm.measurement_date} onChange={(e) => setMeasForm({ ...measForm, measurement_date: e.target.value })} />
@@ -1707,10 +1708,11 @@ export function ClientsProjectsModule({
               </div>
             </div>
 
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
               <Button
                 type="button"
                 variant="secondary"
+                className="w-full sm:w-auto"
                 onClick={() => {
                   setShowMeasModal(false);
                   setEditingMeasId(null);
@@ -1718,7 +1720,7 @@ export function ClientsProjectsModule({
               >
                 Cancel
               </Button>
-              <Button type="submit" disabled={submitting}>
+              <Button type="submit" className="w-full sm:w-auto" disabled={submitting}>
                 {submitting ? 'Saving...' : editingMeasId ? 'Save Changes' : 'Save Measurement'}
               </Button>
             </div>
@@ -1737,7 +1739,7 @@ export function ClientsProjectsModule({
           maxWidth="max-w-lg"
         >
           <form onSubmit={handleRecordPayment} className="space-y-4">
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <FieldLabel required>Payment Date</FieldLabel>
                 <Input type="date" value={payForm.payment_date} onChange={(e) => setPayForm({ ...payForm, payment_date: e.target.value })} required />
@@ -1751,7 +1753,7 @@ export function ClientsProjectsModule({
                 </Select>
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <FieldLabel required>Amount (₹)</FieldLabel>
                 <Input type="number" step="0.01" min="1" value={payForm.amount} onChange={(e) => setPayForm({ ...payForm, amount: e.target.value })} required />
@@ -1773,10 +1775,11 @@ export function ClientsProjectsModule({
               <FieldLabel>Notes</FieldLabel>
               <Input value={payForm.notes} onChange={(e) => setPayForm({ ...payForm, notes: e.target.value })} />
             </div>
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
               <Button
                 type="button"
                 variant="secondary"
+                className="w-full sm:w-auto"
                 onClick={() => {
                   setShowPayModal(false);
                   setEditingPayId(null);
@@ -1784,7 +1787,7 @@ export function ClientsProjectsModule({
               >
                 Cancel
               </Button>
-              <Button type="submit" disabled={submitting}>
+              <Button type="submit" className="w-full sm:w-auto" disabled={submitting}>
                 {submitting ? 'Saving...' : editingPayId ? 'Save Payment Changes' : 'Confirm & Save Payment'}
               </Button>
             </div>

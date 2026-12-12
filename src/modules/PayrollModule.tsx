@@ -138,6 +138,53 @@ interface SqftLineDraft {
   rate: string;
 }
 
+interface SiteWorkDraft {
+  key: string;
+  entry_type: 'SQFT' | 'DAY' | 'LUMPSUM';
+  work_date: string;
+  project_id: string;
+  site_name: string;
+  description: string;
+  days: string;
+  daily_rate: string;
+  amount: string;
+  note: string;
+  sqftLines: SqftLineDraft[];
+}
+
+function makeSiteWorkDraft(
+  defaultDate: string,
+  mode: 'SQFT' | 'DAY' | 'LUMPSUM' = 'SQFT',
+  defaultDailyRate = '',
+  defaultSqftRate = ''
+): SiteWorkDraft {
+  return {
+    key: `site_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    entry_type: mode,
+    work_date: defaultDate,
+    project_id: '',
+    site_name: '',
+    description: '',
+    days: '',
+    daily_rate: defaultDailyRate,
+    amount: '',
+    note: '',
+    sqftLines: [{ product_name: '', sqft: '', rate: defaultSqftRate }],
+  };
+}
+
+function calcSiteDraftTotals(site: SiteWorkDraft): { area: number; total: number } {
+  if (site.entry_type === 'SQFT') {
+    const area = site.sqftLines.reduce((s, ln) => s + (Number(ln.sqft) || 0), 0);
+    const total = site.sqftLines.reduce((s, ln) => s + (Number(ln.sqft) || 0) * (Number(ln.rate) || 0), 0);
+    return { area, total };
+  }
+  if (site.entry_type === 'DAY') {
+    return { area: 0, total: (Number(site.days) || 0) * (Number(site.daily_rate) || 0) };
+  }
+  return { area: 0, total: Number(site.amount) || 0 };
+}
+
 function monthStartISO(): string {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
@@ -185,31 +232,20 @@ export function PayrollModule({
     notes: '',
   });
 
-  // Add / Edit Work Entry modal (SQFT | DAY | LUMPSUM)
+  // Add / Edit Work Entry modal (Supports Multiple Sites at once in Add mode)
   const [showWorkModal, setShowWorkModal] = useState(false);
   const [editingWorkId, setEditingWorkId] = useState('');
-  const [workMode, setWorkMode] = useState<'SQFT' | 'DAY' | 'LUMPSUM'>('SQFT');
-  const [workForm, setWorkForm] = useState({
-    employee_id: '',
-    project_id: '',
-    work_date: todayISO(),
-    site_name: '',
-    description: '',
-    days: '',
-    daily_rate: '',
-    amount: '',
-    note: '',
-  });
-  const [sqftLines, setSqftLines] = useState<SqftLineDraft[]>([
-    { product_name: '', sqft: '', rate: '' },
-  ]);
+  const [workEmployeeId, setWorkEmployeeId] = useState('');
+  const [workDefaultDate, setWorkDefaultDate] = useState(todayISO());
+  const [siteDrafts, setSiteDrafts] = useState<SiteWorkDraft[]>(() => [makeSiteWorkDraft(todayISO())]);
 
-  // Attendance pull helper inside By Day mode
+  // Attendance pull helper inside By Day mode (scoped per site key)
   const [attFrom, setAttFrom] = useState(monthStartISO());
   const [attTo, setAttTo] = useState(todayISO());
-  const [pullingAtt, setPullingAtt] = useState(false);
-  const [attSummaryNote, setAttSummaryNote] = useState('');
-  const [attTeamDaysOption, setAttTeamDaysOption] = useState<{ days: number; count: number } | null>(null);
+  const [pullingAttKey, setPullingAttKey] = useState('');
+  const [attSummaryBySite, setAttSummaryBySite] = useState<
+    Record<string, { note: string; teamOption: { days: number; count: number } | null }>
+  >({});
 
   // Brought Forward Balance modal
   const [showOpeningModal, setShowOpeningModal] = useState(false);
@@ -305,8 +341,8 @@ export function PayrollModule({
   );
 
   const workTargetWorker = useMemo(
-    () => workers.find((w) => w.id === workForm.employee_id) || null,
-    [workers, workForm.employee_id]
+    () => workers.find((w) => w.id === workEmployeeId) || null,
+    [workers, workEmployeeId]
   );
 
   const payTargetWorker = useMemo(
@@ -385,12 +421,16 @@ export function PayrollModule({
   const totalPaidAll = workers.reduce((s, w) => s + w.total_paid, 0);
   const totalBalanceAll = workers.reduce((s, w) => s + w.balance_due, 0);
 
-  const sqftComputedTotal = sqftLines.reduce(
-    (s, ln) => s + (Number(ln.sqft) || 0) * (Number(ln.rate) || 0),
-    0
-  );
-  const sqftTotalArea = sqftLines.reduce((s, ln) => s + (Number(ln.sqft) || 0), 0);
-  const dayComputedTotal = (Number(workForm.days) || 0) * (Number(workForm.daily_rate) || 0);
+  const batchSummary = useMemo(() => {
+    let totalArea = 0;
+    let grandTotal = 0;
+    for (const site of siteDrafts) {
+      const t = calcSiteDraftTotals(site);
+      totalArea += t.area;
+      grandTotal += t.total;
+    }
+    return { totalArea, grandTotal };
+  }, [siteDrafts]);
 
   const openAddWorkerModal = () => {
     setEditingWorkerId('');
@@ -434,28 +474,16 @@ export function PayrollModule({
         : emp?.payment_type === 'Daily Wages'
         ? 'DAY'
         : 'SQFT';
+    const defaultDailyRate =
+      emp && emp.payment_type === 'Daily Wages' && Number(emp.assigned_rate) > 0 ? emp.assigned_rate : '';
+    const defaultSqftRate =
+      emp && emp.payment_type === 'Piecework' && Number(emp.assigned_rate) > 0 ? emp.assigned_rate : '';
+    const today = todayISO();
     setEditingWorkId('');
-    setWorkMode(initialMode);
-    setAttSummaryNote('');
-    setAttTeamDaysOption(null);
-    setWorkForm({
-      employee_id: empId,
-      project_id: '',
-      work_date: todayISO(),
-      site_name: '',
-      description: '',
-      days: '',
-      daily_rate: emp && emp.payment_type === 'Daily Wages' && Number(emp.assigned_rate) > 0 ? emp.assigned_rate : '',
-      amount: '',
-      note: '',
-    });
-    setSqftLines([
-      {
-        product_name: '',
-        sqft: '',
-        rate: emp && emp.payment_type === 'Piecework' && Number(emp.assigned_rate) > 0 ? emp.assigned_rate : '',
-      },
-    ]);
+    setWorkEmployeeId(empId);
+    setWorkDefaultDate(today);
+    setAttSummaryBySite({});
+    setSiteDrafts([makeSiteWorkDraft(today, initialMode, defaultDailyRate, defaultSqftRate)]);
     setShowWorkModal(true);
   };
 
@@ -471,30 +499,54 @@ export function PayrollModule({
       setShowOpeningModal(true);
       return;
     }
+    const entryDate = entry.work_date || todayISO();
     setEditingWorkId(entry.id);
-    setWorkMode(entry.entry_type);
-    setAttSummaryNote('');
-    setWorkForm({
-      employee_id: entry.employee_id,
-      project_id: entry.project_id || '',
-      work_date: entry.work_date || todayISO(),
-      site_name: entry.site_name || '',
-      description: entry.description || '',
-      days: entry.days ? String(entry.days) : '',
-      daily_rate: entry.daily_rate ? String(entry.daily_rate) : '',
-      amount: entry.entry_type === 'LUMPSUM' ? String(entry.amount_num || '') : '',
-      note: entry.note || '',
-    });
-    setSqftLines(
-      entry.lines && entry.lines.length > 0
-        ? entry.lines.map((l) => ({
-            product_name: l.product_name,
-            sqft: String(l.sqft),
-            rate: String(l.rate),
-          }))
-        : [{ product_name: entry.description || '', sqft: String(entry.sqft_num || ''), rate: String(entry.rate_num || '') }]
-    );
+    setWorkEmployeeId(entry.employee_id);
+    setWorkDefaultDate(entryDate);
+    setAttSummaryBySite({});
+    setSiteDrafts([
+      {
+        key: `edit_${entry.id}`,
+        entry_type: entry.entry_type,
+        work_date: entryDate,
+        project_id: entry.project_id || '',
+        site_name: entry.site_name || '',
+        description: entry.description || '',
+        days: entry.days ? String(entry.days) : '',
+        daily_rate: entry.daily_rate ? String(entry.daily_rate) : '',
+        amount: entry.entry_type === 'LUMPSUM' ? String(entry.amount_num || '') : '',
+        note: entry.note || '',
+        sqftLines:
+          entry.lines && entry.lines.length > 0
+            ? entry.lines.map((l) => ({
+                product_name: l.product_name,
+                sqft: String(l.sqft),
+                rate: String(l.rate),
+              }))
+            : [{ product_name: entry.description || '', sqft: String(entry.sqft_num || ''), rate: String(entry.rate_num || '') }],
+      },
+    ]);
     setShowWorkModal(true);
+  };
+
+  const updateSiteDraft = (key: string, updater: (prev: SiteWorkDraft) => SiteWorkDraft) => {
+    setSiteDrafts((prev) => prev.map((s) => (s.key === key ? updater(s) : s)));
+  };
+
+  const handleAddAnotherSite = () => {
+    const emp = workers.find((w) => w.id === workEmployeeId);
+    const lastSite = siteDrafts[siteDrafts.length - 1];
+    const nextMode: 'SQFT' | 'DAY' | 'LUMPSUM' = lastSite?.entry_type || 'SQFT';
+    const defaultDailyRate =
+      lastSite?.daily_rate ||
+      (emp && emp.payment_type === 'Daily Wages' && Number(emp.assigned_rate) > 0 ? emp.assigned_rate : '');
+    const defaultSqftRate =
+      lastSite?.sqftLines?.[0]?.rate ||
+      (emp && emp.payment_type === 'Piecework' && Number(emp.assigned_rate) > 0 ? emp.assigned_rate : '');
+    setSiteDrafts((prev) => [
+      ...prev,
+      makeSiteWorkDraft(workDefaultDate, nextMode, defaultDailyRate, defaultSqftRate),
+    ]);
   };
 
   const openAddPayoutModal = (defaultEmpId = '') => {
@@ -580,13 +632,12 @@ export function PayrollModule({
     }
   };
 
-  const handlePullAttendanceDays = async () => {
-    if (!workForm.employee_id) {
+  const handlePullAttendanceDays = async (siteKey: string) => {
+    if (!workEmployeeId) {
       onNotify('Select an employee or team head first.', 'error');
       return;
     }
-    setPullingAtt(true);
-    setAttTeamDaysOption(null);
+    setPullingAttKey(siteKey);
     try {
       const res = await apiRequest<{
         presentDays: number;
@@ -597,24 +648,25 @@ export function PayrollModule({
         teamMemberCount?: number;
         teamPayableDays?: number;
       }>(
-        `/api/payroll-book/attendance-days?employee_id=${encodeURIComponent(workForm.employee_id)}&from=${encodeURIComponent(attFrom)}&to=${encodeURIComponent(attTo)}`
+        `/api/payroll-book/attendance-days?employee_id=${encodeURIComponent(workEmployeeId)}&from=${encodeURIComponent(attFrom)}&to=${encodeURIComponent(attTo)}`
       );
-      setWorkForm((prev) => ({ ...prev, days: String(res.payableDays || '') }));
-      setAttSummaryNote(
+      updateSiteDraft(siteKey, (s) => ({ ...s, days: String(res.payableDays || '') }));
+      const note =
         res.isTeamHead && res.teamMemberCount && res.teamMemberCount > 1
           ? `Head: ${res.payableDays} day${res.payableDays === 1 ? '' : 's'} · Team total (${res.teamMemberCount} members): ${res.teamPayableDays || 0} man-days`
-          : `${res.presentDays} present, ${res.halfDays} half-day → ${res.payableDays} payable day${res.payableDays === 1 ? '' : 's'}`
-      );
-      if (res.isTeamHead && res.teamMemberCount && res.teamMemberCount > 1 && (res.teamPayableDays || 0) > 0) {
-        setAttTeamDaysOption({ days: res.teamPayableDays || 0, count: res.teamMemberCount });
-      }
+          : `${res.presentDays} present, ${res.halfDays} half-day → ${res.payableDays} payable day${res.payableDays === 1 ? '' : 's'}`;
+      const teamOption =
+        res.isTeamHead && res.teamMemberCount && res.teamMemberCount > 1 && (res.teamPayableDays || 0) > 0
+          ? { days: res.teamPayableDays || 0, count: res.teamMemberCount }
+          : null;
+      setAttSummaryBySite((prev) => ({ ...prev, [siteKey]: { note, teamOption } }));
       if (res.payableDays === 0 && !res.teamPayableDays) {
         onNotify('No attendance marked in the chosen dates.', 'info');
       }
     } catch (err) {
       onNotify((err as Error).message, 'error');
     } finally {
-      setPullingAtt(false);
+      setPullingAttKey('');
     }
   };
 
@@ -669,57 +721,79 @@ export function PayrollModule({
 
   const handleSaveWork = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!workForm.employee_id) {
+    if (!workEmployeeId) {
       onNotify('Please select a Team Head or Worker.', 'error');
       return;
     }
 
-    const payload: Record<string, unknown> = {
-      employee_id: workForm.employee_id,
-      project_id: workForm.project_id,
-      work_date: workForm.work_date,
-      entry_type: workMode,
-      site_name: workForm.site_name,
-      note: workForm.note,
-    };
+    const builtEntries: Array<Record<string, unknown>> = [];
+    for (let idx = 0; idx < siteDrafts.length; idx++) {
+      const site = siteDrafts[idx];
+      const prefix = siteDrafts.length > 1 ? `Site ${idx + 1}: ` : '';
+      const entryPayload: Record<string, unknown> = {
+        project_id: site.project_id,
+        work_date: site.work_date || workDefaultDate,
+        entry_type: site.entry_type,
+        site_name: site.site_name.trim(),
+        note: site.note.trim(),
+      };
 
-    if (workMode === 'SQFT') {
-      const validLines = sqftLines
-        .map((ln) => ({
-          product_name: ln.product_name.trim(),
-          sqft: Number(ln.sqft) || 0,
-          rate: Number(ln.rate) || 0,
-        }))
-        .filter((ln) => ln.product_name && ln.sqft > 0);
-      if (validLines.length === 0) {
-        onNotify('Add at least one window/product with Sq.Ft. and rate.', 'error');
-        return;
+      if (site.entry_type === 'SQFT') {
+        if (!site.site_name.trim()) {
+          onNotify(`${prefix}Enter a site name.`, 'error');
+          return;
+        }
+        const validLines = site.sqftLines
+          .map((ln) => ({
+            product_name: ln.product_name.trim(),
+            sqft: Number(ln.sqft) || 0,
+            rate: Number(ln.rate) || 0,
+          }))
+          .filter((ln) => ln.product_name && ln.sqft > 0);
+        if (validLines.length === 0) {
+          onNotify(`${prefix}Add at least one window/product with Sq.Ft. and rate.`, 'error');
+          return;
+        }
+        entryPayload.lines = validLines;
+      } else if (site.entry_type === 'DAY') {
+        if ((Number(site.days) || 0) <= 0 || (Number(site.daily_rate) || 0) <= 0) {
+          onNotify(`${prefix}Enter valid days worked and daily rate.`, 'error');
+          return;
+        }
+        entryPayload.days = Number(site.days);
+        entryPayload.daily_rate = Number(site.daily_rate);
+      } else {
+        if ((Number(site.amount) || 0) <= 0) {
+          onNotify(`${prefix}Enter a valid lumpsum amount.`, 'error');
+          return;
+        }
+        entryPayload.description = site.description.trim();
+        entryPayload.amount = Number(site.amount);
       }
-      payload.lines = validLines;
-    } else if (workMode === 'DAY') {
-      if ((Number(workForm.days) || 0) <= 0 || (Number(workForm.daily_rate) || 0) <= 0) {
-        onNotify('Enter valid days worked and daily rate.', 'error');
-        return;
-      }
-      payload.days = Number(workForm.days);
-      payload.daily_rate = Number(workForm.daily_rate);
-    } else {
-      if ((Number(workForm.amount) || 0) <= 0) {
-        onNotify('Enter a valid lumpsum amount.', 'error');
-        return;
-      }
-      payload.description = workForm.description;
-      payload.amount = Number(workForm.amount);
+
+      builtEntries.push(entryPayload);
     }
 
     setSubmitting(true);
     try {
       if (editingWorkId) {
-        await apiRequest(`/api/payroll-book/work/${editingWorkId}`, { method: 'PUT', body: payload });
+        await apiRequest(`/api/payroll-book/work/${editingWorkId}`, {
+          method: 'PUT',
+          body: { employee_id: workEmployeeId, ...builtEntries[0] },
+        });
         onNotify('Work entry updated.');
-      } else {
-        await apiRequest('/api/payroll-book/work', { method: 'POST', body: payload });
+      } else if (builtEntries.length === 1) {
+        await apiRequest('/api/payroll-book/work', {
+          method: 'POST',
+          body: { employee_id: workEmployeeId, ...builtEntries[0] },
+        });
         onNotify('Work entry added to worker ledger.');
+      } else {
+        await apiRequest('/api/payroll-book/work/bulk', {
+          method: 'POST',
+          body: { employee_id: workEmployeeId, entries: builtEntries },
+        });
+        onNotify(`Added ${builtEntries.length} site work entries to worker ledger.`);
       }
       setShowWorkModal(false);
       setEditingWorkId('');
@@ -1658,36 +1732,47 @@ export function PayrollModule({
         </form>
       </Modal>
 
-      {/* Add / Edit Work Entry Modal (By Sq.Ft. | By Day | Lumpsum) */}
+      {/* Add / Edit Work Entry Modal (Supports Multiple Sites at Once) */}
       <Modal
         open={showWorkModal}
         onClose={() => {
           setShowWorkModal(false);
           setEditingWorkId('');
         }}
-        title={editingWorkId ? 'Edit Work Entry' : 'Add Work Entry'}
-        subtitle="Calculate earnings by Sq.Ft. per window type, Days worked, or Lumpsum contract."
-        maxWidth="max-w-2xl"
+        title={
+          editingWorkId
+            ? 'Edit Work Entry'
+            : siteDrafts.length > 1
+            ? `Add Work Entries (${siteDrafts.length} Sites)`
+            : 'Add Work Entry'
+        }
+        subtitle="Log one or multiple sites at once — each site can be calculated by Sq.Ft., Days worked, or Lumpsum."
+        maxWidth="max-w-3xl"
       >
         <form onSubmit={handleSaveWork} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <FieldLabel required>Team Head / Employee / Worker</FieldLabel>
               <Select
-                value={workForm.employee_id}
+                value={workEmployeeId}
                 onChange={(e) => {
                   const nextId = e.target.value;
                   const emp = workers.find((w) => w.id === nextId);
-                  setAttSummaryNote('');
-                  setAttTeamDaysOption(null);
-                  setWorkForm((prev) => ({
-                    ...prev,
-                    employee_id: nextId,
-                    daily_rate:
-                      !prev.daily_rate && emp && emp.payment_type === 'Daily Wages' && Number(emp.assigned_rate) > 0
-                        ? emp.assigned_rate
-                        : prev.daily_rate,
-                  }));
+                  setWorkEmployeeId(nextId);
+                  setAttSummaryBySite({});
+                  if (emp && Number(emp.assigned_rate) > 0) {
+                    setSiteDrafts((prev) =>
+                      prev.map((s) => ({
+                        ...s,
+                        daily_rate:
+                          !s.daily_rate && emp.payment_type === 'Daily Wages' ? emp.assigned_rate : s.daily_rate,
+                        sqftLines: s.sqftLines.map((ln) => ({
+                          ...ln,
+                          rate: !ln.rate && emp.payment_type === 'Piecework' ? emp.assigned_rate : ln.rate,
+                        })),
+                      }))
+                    );
+                  }
                 }}
                 required
               >
@@ -1722,289 +1807,410 @@ export function PayrollModule({
               </Select>
             </div>
             <div>
-              <FieldLabel required>Work Date</FieldLabel>
+              <FieldLabel required>{siteDrafts.length > 1 ? 'Default Work Date' : 'Work Date'}</FieldLabel>
               <Input
                 type="date"
-                value={workForm.work_date}
-                onChange={(e) => setWorkForm({ ...workForm, work_date: e.target.value })}
+                value={workDefaultDate}
+                onChange={(e) => {
+                  const nextDate = e.target.value;
+                  const prevDefault = workDefaultDate;
+                  setWorkDefaultDate(nextDate);
+                  setSiteDrafts((prev) =>
+                    prev.map((s) => (s.work_date === prevDefault || !s.work_date ? { ...s, work_date: nextDate } : s))
+                  );
+                }}
                 required
               />
             </div>
           </div>
 
-          {/* 3-Mode Segmented Calculator Switch */}
-          <div>
-            <FieldLabel>Calculation Type</FieldLabel>
-            <div className="inline-flex p-1 bg-slate-200/70 rounded-lg">
-              {(
-                [
-                  ['SQFT', 'By Sq.Ft.'],
-                  ['DAY', 'By Day'],
-                  ['LUMPSUM', 'Lumpsum'],
-                ] as const
-              ).map(([mode, lbl]) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => setWorkMode(mode)}
-                  className={`px-3.5 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-                    workMode === mode ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+          {/* Site Work Blocks */}
+          <div className="space-y-3.5">
+            {siteDrafts.map((site, siteIdx) => {
+              const siteTotals = calcSiteDraftTotals(site);
+              const attInfo = attSummaryBySite[site.key];
+              const isMulti = siteDrafts.length > 1;
+              return (
+                <div
+                  key={site.key}
+                  className={`space-y-3.5 ${
+                    isMulti ? 'border border-slate-200 rounded-xl p-3.5 sm:p-4 bg-slate-50/40' : 'pt-2 border-t border-slate-200'
                   }`}
                 >
-                  {lbl}
-                </button>
-              ))}
-            </div>
-          </div>
+                  {/* Site Block Header (shown clearly when multiple sites or with mode switch) */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      {isMulti && (
+                        <span className="text-xs font-bold text-slate-900">
+                          Site {siteIdx + 1}
+                          {site.site_name.trim() ? (
+                            <span className="font-normal text-slate-500"> · {site.site_name.trim()}</span>
+                          ) : null}
+                        </span>
+                      )}
+                      <div className="inline-flex p-0.5 bg-slate-200/70 rounded-lg">
+                        {(
+                          [
+                            ['SQFT', 'By Sq.Ft.'],
+                            ['DAY', 'By Day'],
+                            ['LUMPSUM', 'Lumpsum'],
+                          ] as const
+                        ).map(([mode, lbl]) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => updateSiteDraft(site.key, (s) => ({ ...s, entry_type: mode }))}
+                            className={`px-3 py-1 text-xs font-medium rounded-md cursor-pointer transition-colors ${
+                              site.entry_type === mode
+                                ? 'bg-white text-slate-900 shadow-sm'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {lbl}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
 
-          {/* Site Name + Quick Pick from Active Projects */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <FieldLabel required={workMode === 'SQFT'}>Site Name</FieldLabel>
-              <Input
-                value={workForm.site_name}
-                onChange={(e) => setWorkForm({ ...workForm, site_name: e.target.value })}
-                placeholder="e.g., Azgar Bhai Site — Chikkabettahalli"
-                required={workMode === 'SQFT'}
-              />
-            </div>
-            <div>
-              <FieldLabel>Or Pick Existing Project</FieldLabel>
-              <Select
-                value={workForm.project_id}
-                onChange={(e) => {
-                  const pid = e.target.value;
-                  const proj = projects.find((p) => p.id === pid);
-                  setWorkForm((prev) => ({
-                    ...prev,
-                    project_id: pid,
-                    site_name: proj
-                      ? [proj.customer_name, proj.title, proj.area].filter(Boolean).join(' — ')
-                      : prev.site_name,
-                  }));
-                }}
-              >
-                <option value="">-- Optional Project Link --</option>
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.project_ref} · {p.customer_name || p.title}
-                  </option>
-                ))}
-              </Select>
-            </div>
-          </div>
+                    <div className="flex items-center gap-2">
+                      {isMulti && (
+                        <span className="text-xs font-num font-bold text-slate-900">
+                          {formatINR(siteTotals.total)}
+                        </span>
+                      )}
+                      {!editingWorkId && isMulti && (
+                        <button
+                          type="button"
+                          onClick={() => setSiteDrafts((prev) => prev.filter((s) => s.key !== site.key))}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-xs text-red-600 hover:bg-red-50 rounded-md cursor-pointer"
+                          title={`Remove Site ${siteIdx + 1}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Remove</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
 
-          {/* MODE 1: BY SQ.FT. */}
-          {workMode === 'SQFT' && (
-            <div className="space-y-2.5 pt-2 border-t border-slate-200">
-              <div className="flex items-center justify-between">
-                <FieldLabel required>Products / Windows &amp; Sq.Ft. Rates</FieldLabel>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setSqftLines([...sqftLines, { product_name: '', sqft: '', rate: '' }])}
-                >
-                  + Add Product Line
-                </Button>
-              </div>
-              <div className="space-y-2">
-                {sqftLines.map((ln, idx) => {
-                  const lineTotal = (Number(ln.sqft) || 0) * (Number(ln.rate) || 0);
-                  return (
-                    <div key={idx} className="grid grid-cols-12 gap-2 items-center">
-                      <div className="col-span-12 sm:col-span-5">
+                  {/* Site Name + Existing Project + Optional Per-Site Date when multi-site */}
+                  <div className={`grid grid-cols-1 gap-3 ${isMulti ? 'sm:grid-cols-12' : 'sm:grid-cols-2'}`}>
+                    <div className={isMulti ? 'sm:col-span-5' : ''}>
+                      <FieldLabel required={site.entry_type === 'SQFT'}>Site Name</FieldLabel>
+                      <Input
+                        value={site.site_name}
+                        onChange={(e) => updateSiteDraft(site.key, (s) => ({ ...s, site_name: e.target.value }))}
+                        placeholder="e.g., Azgar Bhai Site — Chikkabettahalli"
+                        required={site.entry_type === 'SQFT'}
+                      />
+                    </div>
+                    <div className={isMulti ? 'sm:col-span-4' : ''}>
+                      <FieldLabel>Or Pick Existing Project</FieldLabel>
+                      <Select
+                        value={site.project_id}
+                        onChange={(e) => {
+                          const pid = e.target.value;
+                          const proj = projects.find((p) => p.id === pid);
+                          updateSiteDraft(site.key, (s) => ({
+                            ...s,
+                            project_id: pid,
+                            site_name: proj
+                              ? [proj.customer_name, proj.title, proj.area].filter(Boolean).join(' — ')
+                              : s.site_name,
+                          }));
+                        }}
+                      >
+                        <option value="">-- Optional Project Link --</option>
+                        {projects.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.project_ref} · {p.customer_name || p.title}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                    {isMulti && (
+                      <div className="sm:col-span-3">
+                        <FieldLabel>Date</FieldLabel>
                         <Input
-                          placeholder="e.g., 3-Track Sliding Window"
-                          value={ln.product_name}
-                          onChange={(e) =>
-                            setSqftLines(
-                              sqftLines.map((x, i) => (i === idx ? { ...x, product_name: e.target.value } : x))
-                            )
-                          }
+                          type="date"
+                          value={site.work_date}
+                          onChange={(e) => updateSiteDraft(site.key, (s) => ({ ...s, work_date: e.target.value }))}
                           required
                         />
                       </div>
-                      <div className="col-span-4 sm:col-span-2">
+                    )}
+                  </div>
+
+                  {/* MODE 1: BY SQ.FT. */}
+                  {site.entry_type === 'SQFT' && (
+                    <div className="space-y-2.5 pt-2 border-t border-slate-200/80">
+                      <div className="flex items-center justify-between">
+                        <FieldLabel required>Products / Windows &amp; Sq.Ft. Rates</FieldLabel>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          onClick={() =>
+                            updateSiteDraft(site.key, (s) => ({
+                              ...s,
+                              sqftLines: [
+                                ...s.sqftLines,
+                                { product_name: '', sqft: '', rate: s.sqftLines[s.sqftLines.length - 1]?.rate || '' },
+                              ],
+                            }))
+                          }
+                        >
+                          + Add Product Line
+                        </Button>
+                      </div>
+                      <div className="space-y-2">
+                        {site.sqftLines.map((ln, idx) => {
+                          const lineTotal = (Number(ln.sqft) || 0) * (Number(ln.rate) || 0);
+                          return (
+                            <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                              <div className="col-span-12 sm:col-span-5">
+                                <Input
+                                  placeholder="e.g., 3-Track Sliding Window"
+                                  value={ln.product_name}
+                                  onChange={(e) =>
+                                    updateSiteDraft(site.key, (s) => ({
+                                      ...s,
+                                      sqftLines: s.sqftLines.map((x, i) =>
+                                        i === idx ? { ...x, product_name: e.target.value } : x
+                                      ),
+                                    }))
+                                  }
+                                  required
+                                />
+                              </div>
+                              <div className="col-span-4 sm:col-span-2">
+                                <Input
+                                  type="number"
+                                  step="0.01"
+                                  min="0.01"
+                                  placeholder="Sq.Ft."
+                                  value={ln.sqft}
+                                  onChange={(e) =>
+                                    updateSiteDraft(site.key, (s) => ({
+                                      ...s,
+                                      sqftLines: s.sqftLines.map((x, i) =>
+                                        i === idx ? { ...x, sqft: e.target.value } : x
+                                      ),
+                                    }))
+                                  }
+                                  required
+                                />
+                              </div>
+                              <div className="col-span-4 sm:col-span-2">
+                                <Input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  placeholder="Rate ₹"
+                                  value={ln.rate}
+                                  onChange={(e) =>
+                                    updateSiteDraft(site.key, (s) => ({
+                                      ...s,
+                                      sqftLines: s.sqftLines.map((x, i) =>
+                                        i === idx ? { ...x, rate: e.target.value } : x
+                                      ),
+                                    }))
+                                  }
+                                  required
+                                />
+                              </div>
+                              <div className="col-span-3 sm:col-span-2 text-right font-num text-xs font-semibold text-slate-900">
+                                {formatINR(lineTotal)}
+                              </div>
+                              <div className="col-span-1 flex justify-end">
+                                {site.sqftLines.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateSiteDraft(site.key, (s) => ({
+                                        ...s,
+                                        sqftLines: s.sqftLines.filter((_, i) => i !== idx),
+                                      }))
+                                    }
+                                    className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                                    title="Remove line"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex items-center justify-between rounded-lg bg-white border border-slate-200 px-3.5 py-2 text-xs">
+                        <span className="text-slate-600 font-num">
+                          Site Area: <strong className="text-slate-900">{siteTotals.area.toFixed(2)} sq.ft</strong>
+                        </span>
+                        <span className="text-slate-600">
+                          Site Total:{' '}
+                          <strong className="font-num text-sm text-slate-950">{formatINR(siteTotals.total)}</strong>
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* MODE 2: BY DAY */}
+                  {site.entry_type === 'DAY' && (
+                    <div className="space-y-3 pt-2 border-t border-slate-200/80">
+                      {workTargetWorker?.worker_category !== 'PIECEWORK' && (
+                        <div className="rounded-lg bg-white border border-slate-200 p-3 space-y-2">
+                          <p className="text-xs font-medium text-slate-700">Optional: Pull days from Attendance register</p>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Input
+                              type="date"
+                              value={attFrom}
+                              onChange={(e) => setAttFrom(e.target.value)}
+                              className="w-36"
+                            />
+                            <span className="text-xs text-slate-500">to</span>
+                            <Input
+                              type="date"
+                              value={attTo}
+                              onChange={(e) => setAttTo(e.target.value)}
+                              className="w-36"
+                            />
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => handlePullAttendanceDays(site.key)}
+                              disabled={pullingAttKey === site.key}
+                            >
+                              <CalendarCheck className="w-3.5 h-3.5" />
+                              {pullingAttKey === site.key ? 'Checking...' : 'Pull from Attendance'}
+                            </Button>
+                          </div>
+                          {attInfo?.note && (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <p className="text-xs text-emerald-700 font-medium">{attInfo.note}</p>
+                              {attInfo.teamOption && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateSiteDraft(site.key, (s) => ({
+                                      ...s,
+                                      days: String(attInfo.teamOption!.days),
+                                    }))
+                                  }
+                                  className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer"
+                                >
+                                  Use {attInfo.teamOption.days} team days
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                          <FieldLabel required>Days Worked</FieldLabel>
+                          <Input
+                            type="number"
+                            step="0.5"
+                            min="0.5"
+                            placeholder="e.g., 6 or 5.5"
+                            value={site.days}
+                            onChange={(e) => updateSiteDraft(site.key, (s) => ({ ...s, days: e.target.value }))}
+                            required
+                          />
+                        </div>
+                        <div>
+                          <FieldLabel required>Rate per Day (₹)</FieldLabel>
+                          <Input
+                            type="number"
+                            step="1"
+                            min="1"
+                            placeholder="e.g., 800"
+                            value={site.daily_rate}
+                            onChange={(e) => updateSiteDraft(site.key, (s) => ({ ...s, daily_rate: e.target.value }))}
+                            required
+                          />
+                        </div>
+                        <div>
+                          <FieldLabel>Calculated Total</FieldLabel>
+                          <div className="h-9 flex items-center px-3 rounded-lg bg-slate-100 font-num font-bold text-slate-900 text-sm">
+                            {formatINR(siteTotals.total)}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* MODE 3: LUMPSUM */}
+                  {site.entry_type === 'LUMPSUM' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-200/80">
+                      <div className="sm:col-span-2">
+                        <FieldLabel required>Work / Job Description</FieldLabel>
+                        <Input
+                          value={site.description}
+                          onChange={(e) => updateSiteDraft(site.key, (s) => ({ ...s, description: e.target.value }))}
+                          placeholder="e.g., Complete balcony glass & door installation"
+                          required
+                        />
+                      </div>
+                      <div>
+                        <FieldLabel required>Fixed Amount (₹)</FieldLabel>
                         <Input
                           type="number"
                           step="0.01"
                           min="0.01"
-                          placeholder="Sq.Ft."
-                          value={ln.sqft}
-                          onChange={(e) =>
-                            setSqftLines(sqftLines.map((x, i) => (i === idx ? { ...x, sqft: e.target.value } : x)))
-                          }
+                          placeholder="e.g., 15000"
+                          value={site.amount}
+                          onChange={(e) => updateSiteDraft(site.key, (s) => ({ ...s, amount: e.target.value }))}
                           required
                         />
                       </div>
-                      <div className="col-span-4 sm:col-span-2">
-                        <Input
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          placeholder="Rate ₹"
-                          value={ln.rate}
-                          onChange={(e) =>
-                            setSqftLines(sqftLines.map((x, i) => (i === idx ? { ...x, rate: e.target.value } : x)))
-                          }
-                          required
-                        />
-                      </div>
-                      <div className="col-span-3 sm:col-span-2 text-right font-num text-xs font-semibold text-slate-900">
-                        {formatINR(lineTotal)}
-                      </div>
-                      <div className="col-span-1 flex justify-end">
-                        {sqftLines.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => setSqftLines(sqftLines.filter((_, i) => i !== idx))}
-                            className="p-1.5 text-red-600 hover:bg-red-50 rounded cursor-pointer"
-                            title="Remove line"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              <div className="flex items-center justify-between rounded-lg bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-xs">
-                <span className="text-slate-600 font-num">
-                  Total Area: <strong className="text-slate-900">{sqftTotalArea.toFixed(2)} sq.ft</strong>
-                </span>
-                <span className="text-slate-600">
-                  Calculated Total:{' '}
-                  <strong className="font-num text-sm text-slate-950">{formatINR(sqftComputedTotal)}</strong>
-                </span>
-              </div>
-            </div>
-          )}
-
-          {/* MODE 2: BY DAY */}
-          {workMode === 'DAY' && (
-            <div className="space-y-3 pt-2 border-t border-slate-200">
-              {workTargetWorker?.worker_category !== 'PIECEWORK' && (
-                <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 space-y-2">
-                  <p className="text-xs font-medium text-slate-700">Optional: Pull days from Attendance register</p>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Input
-                      type="date"
-                      value={attFrom}
-                      onChange={(e) => setAttFrom(e.target.value)}
-                      className="w-36"
-                    />
-                    <span className="text-xs text-slate-500">to</span>
-                    <Input
-                      type="date"
-                      value={attTo}
-                      onChange={(e) => setAttTo(e.target.value)}
-                      className="w-36"
-                    />
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      onClick={handlePullAttendanceDays}
-                      disabled={pullingAtt}
-                    >
-                      <CalendarCheck className="w-3.5 h-3.5" />
-                      {pullingAtt ? 'Checking...' : 'Pull from Attendance'}
-                    </Button>
-                  </div>
-                  {attSummaryNote && (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="text-xs text-emerald-700 font-medium">{attSummaryNote}</p>
-                      {attTeamDaysOption && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setWorkForm((prev) => ({ ...prev, days: String(attTeamDaysOption.days) }))
-                          }
-                          className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer"
-                        >
-                          Use {attTeamDaysOption.days} team days
-                        </button>
-                      )}
                     </div>
                   )}
-                </div>
-              )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <FieldLabel required>Days Worked</FieldLabel>
-                  <Input
-                    type="number"
-                    step="0.5"
-                    min="0.5"
-                    placeholder="e.g., 6 or 5.5"
-                    value={workForm.days}
-                    onChange={(e) => setWorkForm({ ...workForm, days: e.target.value })}
-                    required
-                  />
-                </div>
-                <div>
-                  <FieldLabel required>Rate per Day (₹)</FieldLabel>
-                  <Input
-                    type="number"
-                    step="1"
-                    min="1"
-                    placeholder="e.g., 800"
-                    value={workForm.daily_rate}
-                    onChange={(e) => setWorkForm({ ...workForm, daily_rate: e.target.value })}
-                    required
-                  />
-                </div>
-                <div>
-                  <FieldLabel>Calculated Total</FieldLabel>
-                  <div className="h-9 flex items-center px-3 rounded-lg bg-slate-100 font-num font-bold text-slate-900 text-sm">
-                    {formatINR(dayComputedTotal)}
+                  <div>
+                    <FieldLabel>Notes (Optional)</FieldLabel>
+                    <Input
+                      value={site.note}
+                      onChange={(e) => updateSiteDraft(site.key, (s) => ({ ...s, note: e.target.value }))}
+                      placeholder="Any extra remark for this site"
+                    />
                   </div>
                 </div>
-              </div>
-            </div>
-          )}
-
-          {/* MODE 3: LUMPSUM */}
-          {workMode === 'LUMPSUM' && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-200">
-              <div className="sm:col-span-2">
-                <FieldLabel required>Work / Job Description</FieldLabel>
-                <Input
-                  value={workForm.description}
-                  onChange={(e) => setWorkForm({ ...workForm, description: e.target.value })}
-                  placeholder="e.g., Complete balcony glass & door installation"
-                  required
-                />
-              </div>
-              <div>
-                <FieldLabel required>Fixed Amount (₹)</FieldLabel>
-                <Input
-                  type="number"
-                  step="0.01"
-                  min="0.01"
-                  placeholder="e.g., 15000"
-                  value={workForm.amount}
-                  onChange={(e) => setWorkForm({ ...workForm, amount: e.target.value })}
-                  required
-                />
-              </div>
-            </div>
-          )}
-
-          <div>
-            <FieldLabel>Notes (Optional)</FieldLabel>
-            <Input
-              value={workForm.note}
-              onChange={(e) => setWorkForm({ ...workForm, note: e.target.value })}
-              placeholder="Any extra remark for this work entry"
-            />
+              );
+            })}
           </div>
 
-          <div className="flex justify-end gap-2 pt-2">
+          {/* Add Another Site Button (Create Mode Only) */}
+          {!editingWorkId && (
+            <button
+              type="button"
+              onClick={handleAddAnotherSite}
+              className="w-full py-2.5 px-4 rounded-xl border border-dashed border-slate-300 hover:border-slate-500 hover:bg-slate-50 text-xs font-semibold text-slate-700 hover:text-slate-950 transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add Another Site</span>
+            </button>
+          )}
+
+          {/* Combined Grand Total Summary (Shown cleanly whenever 2+ sites are added) */}
+          {!editingWorkId && siteDrafts.length > 1 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-900 text-white px-4 py-3 text-xs">
+              <span className="font-medium">
+                {siteDrafts.length} Sites Ready to Save
+                {batchSummary.totalArea > 0 ? (
+                  <span className="text-slate-300 font-num"> · {batchSummary.totalArea.toFixed(2)} total sq.ft</span>
+                ) : null}
+              </span>
+              <span className="font-num text-sm font-bold">
+                Combined Total: {formatINR(batchSummary.grandTotal)}
+              </span>
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-1">
             <Button
               type="button"
               variant="secondary"
@@ -2016,7 +2222,13 @@ export function PayrollModule({
               Cancel
             </Button>
             <Button type="submit" disabled={submitting}>
-              {submitting ? 'Saving...' : editingWorkId ? 'Update Work Entry' : 'Save Work Entry'}
+              {submitting
+                ? 'Saving...'
+                : editingWorkId
+                ? 'Update Work Entry'
+                : siteDrafts.length > 1
+                ? `Save All ${siteDrafts.length} Sites`
+                : 'Save Work Entry'}
             </Button>
           </div>
         </form>

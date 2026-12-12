@@ -3970,6 +3970,70 @@ hrFinanceRouter.post('/payroll-book/work', async (req: AuthedRequest, res) => {
   }
 });
 
+const payrollWorkBulkSchema = z.object({
+  employee_id: z.string().trim().min(1, 'Select a team head or worker'),
+  entries: z.array(payrollWorkEntrySchema.omit({ employee_id: true })).min(1, 'Add at least one site work entry').max(30, 'Maximum 30 sites per batch'),
+});
+
+hrFinanceRouter.post('/payroll-book/work/bulk', async (req: AuthedRequest, res) => {
+  const parsed = payrollWorkBulkSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid work entries' });
+    return;
+  }
+  try {
+    const entries = await db.withLock(async () => {
+      const { employee_id, entries: rawEntries } = parsed.data;
+      const emp = await db.getById('Employees', employee_id);
+      if (!emp) throw new Error('Worker not found');
+
+      const baseNowMs = Date.now();
+      const rowsToInsert: Array<Record<string, string>> = [];
+      let grandTotal = 0;
+
+      for (let idx = 0; idx < rawEntries.length; idx++) {
+        const item = rawEntries[idx];
+        let calc: ReturnType<typeof buildWorkRecordPayload>;
+        try {
+          calc = buildWorkRecordPayload({ ...item, employee_id });
+        } catch (err) {
+          throw new Error(`Site ${idx + 1}: ${(err as Error).message}`);
+        }
+        grandTotal += calc.amount;
+        rowsToInsert.push({
+          id: crypto.randomUUID(),
+          employee_id: emp.id,
+          project_id: item.project_id || '',
+          work_date: item.work_date || todayISO(),
+          description: calc.description,
+          completed_sqft: calc.totalSqft.toFixed(2),
+          rate_per_sqft: calc.ratePerSqft.toFixed(2),
+          amount: calc.amount.toFixed(2),
+          payroll_id: '',
+          notes: calc.notes,
+          created_by: req.user!.fullName,
+          created_at: new Date(baseNowMs + idx).toISOString(),
+        });
+      }
+
+      const inserted = await db.insertMany('Piecework_Records', rowsToInsert);
+      await db.writeAudit({
+        actorId: req.user!.id,
+        actorName: req.user!.fullName,
+        actorRole: req.user!.role,
+        action: 'CREATE_PAYROLL_WORK_BULK',
+        entityType: 'Piecework_Record',
+        entityId: emp.id,
+        summary: `Logged ${inserted.length} site work entries for ${emp.name}: ₹${grandTotal.toFixed(2)}`,
+      });
+      return inserted;
+    });
+    res.status(201).json({ entries, count: entries.length });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
 hrFinanceRouter.put('/payroll-book/work/:id', async (req: AuthedRequest, res) => {
   const parsed = payrollWorkEntrySchema.safeParse(req.body);
   if (!parsed.success) {
